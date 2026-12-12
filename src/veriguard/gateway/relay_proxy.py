@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import time
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -28,6 +31,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from veriguard.config import Settings, get_settings
 from veriguard.gateway.key_store import RelayKeyRecord, RelayKeyStore, RelayTrafficEvent
 from veriguard.observability.audit_store import AuditEvent, PersistentAuditStore
+from veriguard.observability.webhooks import WebhookDispatcher
 from veriguard.security.content_policy import (
     ALLOWED_UPSTREAM_ENV_PREFIXES,
     ALLOWED_UPSTREAM_ENV_VARS,
@@ -69,6 +73,114 @@ def _openai_error(
     if extra:
         body["veriguard"] = extra
     return JSONResponse(status_code=status_code, content=body, headers=headers or {})
+
+
+def _anthropic_error(
+    status_code: int,
+    message: str,
+    *,
+    err_type: str = "invalid_request_error",
+    headers: dict[str, str] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> JSONResponse:
+    body: dict[str, Any] = {
+        "type": "error",
+        "error": {"type": err_type, "message": message},
+    }
+    if extra:
+        body["veriguard"] = extra
+    return JSONResponse(status_code=status_code, content=body, headers=headers or {})
+
+
+class _StreamingDlpRedactor:
+    """Sliding carry-window DLP redactor for streaming SSE chunks (prevents split-secret tail leakage)."""
+
+    def __init__(self, carry_chars: int = 128) -> None:
+        self.carry_chars = carry_chars
+        self._buf = ""
+
+    def feed(self, text: str) -> str:
+        if not text:
+            return ""
+        self._buf += text
+        if len(self._buf) <= self.carry_chars:
+            return ""
+        # Keep at least `carry_chars` raw tail buffered; align cut at whitespace so secrets are never sliced mid-token
+        max_cut = len(self._buf) - self.carry_chars
+        cut = max_cut
+        for sep in (" ", "\n", "\t"):
+            idx = self._buf.rfind(sep, 0, max_cut + 1)
+            if idx > 0:
+                cut = idx + 1
+                break
+        ready, self._buf = self._buf[:cut], self._buf[cut:]
+        return redact_sensitive(ready)[0]
+
+    def flush(self) -> str:
+        if not self._buf:
+            return ""
+        out = redact_sensitive(self._buf)[0]
+        self._buf = ""
+        return out
+
+
+def _anthropic_to_inspection_inputs(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Normalize Anthropic /v1/messages payload into OpenAI-style messages + tool schemas for inspection."""
+    norm_msgs: list[dict[str, Any]] = []
+    sys_field = payload.get("system")
+    if isinstance(sys_field, str) and sys_field.strip():
+        norm_msgs.append({"role": "system", "content": sys_field.strip()})
+    elif isinstance(sys_field, list):
+        sys_parts = [
+            str(b.get("text", "")).strip()
+            for b in sys_field
+            if isinstance(b, dict) and isinstance(b.get("text"), str) and b.get("text").strip()
+        ]
+        if sys_parts:
+            norm_msgs.append({"role": "system", "content": "\n".join(sys_parts)})
+
+    for msg in payload.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", "user")).lower()
+        content = msg.get("content", "")
+        if isinstance(content, str):
+            norm_msgs.append({"role": role, "content": content})
+        elif isinstance(content, list):
+            parts: list[str] = []
+            for blk in content:
+                if not isinstance(blk, dict):
+                    continue
+                btype = blk.get("type")
+                if btype in ("text", "thinking") and isinstance(blk.get("text") or blk.get("thinking"), str):
+                    parts.append(str(blk.get("text") or blk.get("thinking")))
+                elif btype == "tool_use":
+                    parts.append(f"{blk.get('name', '')} {json.dumps(blk.get('input', {}), ensure_ascii=False)}")
+                elif btype == "tool_result":
+                    rc = blk.get("content")
+                    if isinstance(rc, str):
+                        parts.append(rc)
+                    elif isinstance(rc, list):
+                        for sub in rc:
+                            if isinstance(sub, dict) and isinstance(sub.get("text"), str):
+                                parts.append(sub["text"])
+            norm_msgs.append({"role": role, "content": "\n".join(p for p in parts if p)})
+
+    norm_payload: dict[str, Any] = {}
+    if isinstance(payload.get("tools"), list):
+        norm_payload["tools"] = [
+            {
+                "type": "function",
+                "function": {
+                    "name": t.get("name", ""),
+                    "description": t.get("description", ""),
+                    "parameters": t.get("input_schema", {}),
+                },
+            }
+            for t in payload["tools"]
+            if isinstance(t, dict)
+        ]
+    return norm_msgs, norm_payload
 
 
 def _collect_schema_strings(obj: Any, out: list[str], *, depth: int = 0) -> None:
@@ -254,6 +366,7 @@ class RelayGateway:
         key_store: RelayKeyStore | None = None,
         audit_store: PersistentAuditStore | None = None,
         security_engine: SecurityEngine | None = None,
+        webhooks: WebhookDispatcher | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         if config is None:
@@ -270,6 +383,9 @@ class RelayGateway:
         )
         self.key_store.strike_decay_hours = self.config.strike_decay_hours
         self.audit_store = audit_store or PersistentAuditStore(self.settings.local_db_path)
+        self.webhooks = webhooks or WebhookDispatcher(self.config.alerts)
+        self._req_counters: Counter[tuple[str, str, str]] = Counter()
+        self._strikes_total: int = 0
 
         eff_onnx = (
             self.config.routing.enable_onnx_l2 in (True, "auto")
@@ -361,6 +477,53 @@ class RelayGateway:
             self.security.block_threshold = new_cfg.routing.block_threshold
         self.isolation.close()
         self.isolation = ContentIsolationEngine(config=new_cfg, security_engine=self.security)
+        self.webhooks.update_targets(new_cfg.alerts)
+
+    def _is_shadow_mode(self, key_rec: RelayKeyRecord | None) -> bool:
+        if key_rec is not None and key_rec.mode in ("enforce", "shadow"):
+            return key_rec.mode == "shadow"
+        return self.config.mode == "shadow"
+
+    def render_prometheus_metrics(self, *, hitl_pending: int = 0) -> str:
+        """Render Prometheus 0.0.4 exposition text metrics without external dependencies."""
+        lines: list[str] = [
+            "# HELP veriguard_relay_requests_total Total relay gateway requests by lane, mode, and endpoint.",
+            "# TYPE veriguard_relay_requests_total counter",
+        ]
+        for (lane, mode, ep), count in sorted(self._req_counters.items()):
+            lines.append(
+                f'veriguard_relay_requests_total{{lane="{lane}",mode="{mode}",endpoint="{ep}"}} {count}'
+            )
+        lines.extend(
+            [
+                "# HELP veriguard_relay_strikes_total Total high-confidence strikes recorded.",
+                "# TYPE veriguard_relay_strikes_total counter",
+                f"veriguard_relay_strikes_total {self._strikes_total}",
+                "# HELP veriguard_relay_keys_by_status Current virtual keys grouped by status.",
+                "# TYPE veriguard_relay_keys_by_status gauge",
+            ]
+        )
+        key_summary = self.key_store.get_stats().get("keys", {})
+        for st in ("active", "quarantined", "banned"):
+            lines.append(f'veriguard_relay_keys_by_status{{status="{st}"}} {int(key_summary.get(st, 0))}')
+        audit_sum = self.audit_store.get_stats()
+        eff_hitl_pending = hitl_pending if hitl_pending else int(audit_sum.get("pending_hitl", 0))
+        lines.extend(
+            [
+                "# HELP veriguard_audit_events_total Persistent security audit events by decision.",
+                "# TYPE veriguard_audit_events_total counter",
+                f'veriguard_audit_events_total{{decision="total"}} {int(audit_sum.get("total_events", 0))}',
+                f'veriguard_audit_events_total{{decision="blocked"}} {int(audit_sum.get("blocked_events", 0))}',
+                "# HELP veriguard_hitl_pending Pending HITL approval requests.",
+                "# TYPE veriguard_hitl_pending gauge",
+                f"veriguard_hitl_pending {eff_hitl_pending}",
+                "# HELP veriguard_webhook_deliveries_total Alert webhook delivery counts.",
+                "# TYPE veriguard_webhook_deliveries_total counter",
+                f'veriguard_webhook_deliveries_total{{status="ok"}} {self.webhooks.deliveries_ok}',
+                f'veriguard_webhook_deliveries_total{{status="failed"}} {self.webhooks.deliveries_failed}',
+            ]
+        )
+        return "\n".join(lines) + "\n"
 
     def _extract_bearer(self, request: Request) -> str:
         auth = request.headers.get("authorization") or ""
@@ -759,6 +922,17 @@ class RelayGateway:
             profile_name = base_profile
 
         if key_rec is not None:
+            if key_rec.is_expired():
+                return (
+                    key_rec,
+                    profile_name,
+                    _openai_error(
+                        401,
+                        f"API Key '{key_rec.label}' expired at {key_rec.expires_at}.",
+                        err_type="authentication_error",
+                        code="api_key_expired",
+                    ),
+                )
             if key_rec.status == "banned":
                 return (
                     key_rec,
@@ -776,7 +950,7 @@ class RelayGateway:
                         },
                     ),
                 )
-            if key_rec.allowed_models and requested_model not in key_rec.allowed_models:
+            if key_rec.allowed_models and not key_rec.is_model_allowed(requested_model):
                 return (
                     key_rec,
                     profile_name,
@@ -932,13 +1106,16 @@ class RelayGateway:
         requested_model: str,
         verdict: ContentIsolationVerdict,
         t0: float,
+        protocol: str = "openai",
     ) -> JSONResponse:
-        """Return OpenAI 400 block response; record permanent strike ONLY when strike_worthy=True."""
+        """Return 400 block response; record permanent strike ONLY when strike_worthy=True."""
+        prev_status = key_rec.status if key_rec else "anonymous"
         if key_rec is not None and verdict.strike_worthy:
             updated_key = await asyncio.to_thread(
                 self.key_store.record_strike, key_rec.key_id, verdict.reason
             )
             strike_recorded = True
+            self._strikes_total += 1
         else:
             updated_key = key_rec
             strike_recorded = False
@@ -946,6 +1123,47 @@ class RelayGateway:
         key_status = updated_key.status if updated_key else "anonymous"
         strikes = updated_key.strikes if updated_key else 0
         total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        ep_label = "messages" if protocol == "anthropic" else "chat_completions"
+        self._req_counters[("blocked", "enforce", ep_label)] += 1
+
+        if updated_key is not None and updated_key.status != prev_status:
+            if updated_key.status == "banned":
+                self.webhooks.emit(
+                    "key_banned",
+                    f"Virtual key '{key_label}' auto-banned ({strikes} strikes)",
+                    {
+                        "key_id": key_id,
+                        "label": key_label,
+                        "strikes": strikes,
+                        "model": requested_model,
+                        "categories": ", ".join(verdict.categories),
+                        "reason": verdict.reason[:180],
+                    },
+                )
+            elif updated_key.status == "quarantined":
+                self.webhooks.emit(
+                    "key_quarantined",
+                    f"Virtual key '{key_label}' moved to quarantine ({strikes} strikes)",
+                    {
+                        "key_id": key_id,
+                        "label": key_label,
+                        "strikes": strikes,
+                        "model": requested_model,
+                        "categories": ", ".join(verdict.categories),
+                    },
+                )
+        self.webhooks.emit(
+            "relay_block",
+            f"Blocked request on {ep_label} ({key_label})",
+            {
+                "request_id": req_id,
+                "key_label": key_label,
+                "model": requested_model,
+                "risk_score": verdict.risk_score,
+                "layer": verdict.layer_triggered,
+                "categories": ", ".join(verdict.categories),
+            },
+        )
 
         await asyncio.to_thread(
             self._log_relay_and_audit,
@@ -963,6 +1181,7 @@ class RelayGateway:
         block_headers = (
             {
                 "X-VeriGuard-Lane": "blocked",
+                "X-VeriGuard-Mode": "enforce",
                 "X-VeriGuard-Risk-Score": f"{verdict.risk_score:.3f}",
                 "X-VeriGuard-Layer": verdict.layer_triggered,
                 "X-VeriGuard-Strikes": str(strikes),
@@ -972,26 +1191,35 @@ class RelayGateway:
             if self.config.expose_debug_headers
             else {"X-VeriGuard-Lane": "blocked"}
         )
+        extra_meta = (
+            {
+                "lane": "blocked",
+                "risk_score": verdict.risk_score,
+                "categories": verdict.categories,
+                "layer_triggered": verdict.layer_triggered,
+                "obfuscation_flags": verdict.obfuscation_flags,
+                "strikes": strikes,
+                "strike_recorded": strike_recorded,
+                "key_status": key_status,
+            }
+            if self.config.expose_debug_headers
+            else None
+        )
+        if protocol == "anthropic":
+            return _anthropic_error(
+                400,
+                f"[VeriGuard Content Isolation] {verdict.reason}",
+                err_type="invalid_request_error",
+                headers=block_headers,
+                extra=extra_meta,
+            )
         return _openai_error(
             400,
             f"[VeriGuard Content Isolation] {verdict.reason}",
             err_type="content_policy_violation",
             code="veriguard_content_isolated",
             headers=block_headers,
-            extra=(
-                {
-                    "lane": "blocked",
-                    "risk_score": verdict.risk_score,
-                    "categories": verdict.categories,
-                    "layer_triggered": verdict.layer_triggered,
-                    "obfuscation_flags": verdict.obfuscation_flags,
-                    "strikes": strikes,
-                    "strike_recorded": strike_recorded,
-                    "key_status": key_status,
-                }
-                if self.config.expose_debug_headers
-                else None
-            ),
+            extra=extra_meta,
         )
 
     async def _serve_sandbox_completion(
@@ -1009,6 +1237,7 @@ class RelayGateway:
         est_prompt_tok: int,
         resp_headers: dict[str, str],
         t0: float,
+        routed_lane_override: str | None = None,
     ) -> JSONResponse | StreamingResponse:
         if is_stream:
             est_tokens = max(24, len(primary_target) // 2 + 30)
@@ -1027,12 +1256,13 @@ class RelayGateway:
                 prompt_tokens=est_tokens // 2,
                 completion_tokens=est_tokens // 2,
                 total_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                routed_lane_override=routed_lane_override,
             )
             return StreamingResponse(
                 self._stream_sandbox_completion(
                     req_id=req_id,
                     model=target_model,
-                    lane=verdict.lane,
+                    lane=IsolationLane.PRIMARY if routed_lane_override else verdict.lane,
                     channel_name=channel.name,
                     user_preview=verdict.sanitized_text or primary_target,
                 ),
@@ -1043,7 +1273,7 @@ class RelayGateway:
         comp = self._build_sandbox_completion(
             req_id=req_id,
             model=target_model,
-            lane=verdict.lane,
+            lane=IsolationLane.PRIMARY if routed_lane_override else verdict.lane,
             channel_name=channel.name,
             user_preview=verdict.sanitized_text or primary_target,
         )
@@ -1065,6 +1295,7 @@ class RelayGateway:
             prompt_tokens=int(usage["prompt_tokens"]),
             completion_tokens=int(usage["completion_tokens"]),
             total_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            routed_lane_override=routed_lane_override,
         )
         return JSONResponse(content=comp, headers=resp_headers)
 
@@ -1083,6 +1314,7 @@ class RelayGateway:
         est_prompt_tok: int,
         resp_headers: dict[str, str],
         t0: float,
+        routed_lane_override: str | None = None,
     ) -> JSONResponse | StreamingResponse:
         client = self._get_http_client()
         req_timeout = httpx.Timeout(channel.timeout_seconds, connect=10.0)
@@ -1159,35 +1391,93 @@ class RelayGateway:
                 headers=err_headers,
             )
 
+        redact_stream = self.config.redact_dlp_egress
+
         async def _stream_and_meter() -> AsyncIterator[bytes]:
             streamed_text_chars = 0
             reported_usage: dict[str, int] | None = None
             decoder = codecs.getincrementaldecoder("utf-8")("replace")
             buf = ""
+            dlp_redactor = _StreamingDlpRedactor() if redact_stream else None
+            last_chunk_meta: dict[str, Any] = {
+                "id": f"chatcmpl-{req_id}",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": requested_model,
+            }
             try:
                 async for chunk in up_resp.aiter_bytes():
                     buf += decoder.decode(chunk)
                     if len(buf) > MAX_SSE_LINE_BUFFER:
                         buf = buf[-MAX_SSE_LINE_BUFFER:]
-                    while "\n" in buf:
-                        line, buf = buf.split("\n", 1)
-                        s = line.strip()
-                        if s.startswith("data:"):
+                    if not redact_stream:
+                        while "\n" in buf:
+                            line, buf = buf.split("\n", 1)
+                            s = line.strip()
+                            if s.startswith("data:"):
+                                data_str = s[5:].lstrip()
+                                if data_str and data_str != "[DONE]":
+                                    try:
+                                        obj = json.loads(data_str)
+                                        if isinstance(obj, dict):
+                                            if isinstance(obj.get("usage"), dict):
+                                                reported_usage = obj["usage"]
+                                            for ch in obj.get("choices") or []:
+                                                delta = ch.get("delta") or {}
+                                                streamed_text_chars += len(
+                                                    str(delta.get("content") or "")
+                                                )
+                                    except Exception:
+                                        pass
+                        yield chunk
+                    else:
+                        assert dlp_redactor is not None
+                        while "\n" in buf:
+                            line, buf = buf.split("\n", 1)
+                            s = line.strip()
+                            if not s:
+                                continue
+                            if not s.startswith("data:"):
+                                yield (line + "\n").encode("utf-8")
+                                continue
                             data_str = s[5:].lstrip()
-                            if data_str and data_str != "[DONE]":
-                                try:
-                                    obj = json.loads(data_str)
-                                    if isinstance(obj, dict):
-                                        if isinstance(obj.get("usage"), dict):
-                                            reported_usage = obj["usage"]
-                                        for ch in obj.get("choices") or []:
-                                            delta = ch.get("delta") or {}
-                                            streamed_text_chars += len(
-                                                str(delta.get("content") or "")
-                                            )
-                                except Exception:
-                                    pass
-                    yield chunk
+                            if data_str == "[DONE]":
+                                tail_txt = dlp_redactor.flush()
+                                if tail_txt:
+                                    flush_obj = {
+                                        **last_chunk_meta,
+                                        "choices": [
+                                            {"index": 0, "delta": {"content": tail_txt}, "finish_reason": None}
+                                        ],
+                                    }
+                                    yield f"data: {json.dumps(flush_obj, ensure_ascii=False)}\n\n".encode()
+                                yield b"data: [DONE]\n\n"
+                                continue
+                            try:
+                                obj = json.loads(data_str)
+                            except Exception:
+                                yield (line + "\n\n").encode("utf-8")
+                                continue
+                            if isinstance(obj, dict):
+                                for k in ("id", "object", "created", "model"):
+                                    if k in obj:
+                                        last_chunk_meta[k] = obj[k]
+                                if isinstance(obj.get("usage"), dict):
+                                    reported_usage = obj["usage"]
+                                choices = obj.get("choices")
+                                if isinstance(choices, list) and choices:
+                                    ch0 = choices[0]
+                                    if isinstance(ch0, dict) and isinstance(ch0.get("delta"), dict):
+                                        d_content = ch0["delta"].get("content")
+                                        if isinstance(d_content, str) and d_content:
+                                            streamed_text_chars += len(d_content)
+                                            safe_emit = dlp_redactor.feed(d_content)
+                                            ch0["delta"]["content"] = safe_emit
+                                        if ch0.get("finish_reason") is not None:
+                                            tail_txt = dlp_redactor.flush()
+                                            if tail_txt:
+                                                ch0["delta"]["content"] = (ch0["delta"].get("content") or "") + tail_txt
+                                yield f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
                 tail = decoder.decode(b"", final=True)
                 if tail:
                     buf += tail
@@ -1201,6 +1491,14 @@ class RelayGateway:
                                     reported_usage = obj["usage"]
                             except Exception:
                                 pass
+                if dlp_redactor is not None:
+                    rem = dlp_redactor.flush()
+                    if rem:
+                        flush_obj = {
+                            **last_chunk_meta,
+                            "choices": [{"index": 0, "delta": {"content": rem}, "finish_reason": None}],
+                        }
+                        yield f"data: {json.dumps(flush_obj, ensure_ascii=False)}\n\n".encode()
             finally:
                 try:
                     await asyncio.shield(up_resp.aclose())
@@ -1231,6 +1529,7 @@ class RelayGateway:
                             prompt_tokens=p_t,
                             completion_tokens=c_t,
                             total_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                            routed_lane_override=routed_lane_override,
                         )
                     )
                 except Exception:
@@ -1257,6 +1556,7 @@ class RelayGateway:
         est_prompt_tok: int,
         resp_headers: dict[str, str],
         t0: float,
+        routed_lane_override: str | None = None,
     ) -> JSONResponse:
         client = self._get_http_client()
         req_timeout = httpx.Timeout(channel.timeout_seconds, connect=10.0)
@@ -1343,6 +1643,7 @@ class RelayGateway:
             prompt_tokens=p_tok,
             completion_tokens=c_tok,
             total_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            routed_lane_override=routed_lane_override,
         )
         return JSONResponse(status_code=up_resp.status_code, content=data, headers=out_headers)
 
@@ -1386,6 +1687,8 @@ class RelayGateway:
 
         key_id = key_rec.key_id if key_rec else "anonymous"
         key_label = key_rec.label if key_rec else "anonymous"
+        is_shadow = self._is_shadow_mode(key_rec)
+        mode_lbl = "shadow" if is_shadow else "enforce"
 
         # 2. Evaluate prompt payload across active content-safety & prompt-injection tiers
         verdict, primary_target, joined_all = await self._evaluate_chat_payload(
@@ -1393,11 +1696,11 @@ class RelayGateway:
             payload=payload,
             profile_name=profile_name,
             session_id=f"relay:{key_id}",
-            force_quarantine=bool(key_rec and key_rec.status == "quarantined"),
+            force_quarantine=(False if is_shadow else bool(key_rec and key_rec.status == "quarantined")),
         )
 
-        # 3. LANE = BLOCK -> Intercept locally (0 upstream bytes) & apply high-confidence strike gating
-        if verdict.blocked:
+        # 3. LANE = BLOCK -> Intercept locally in enforce mode; log & forward to PRIMARY in shadow mode
+        if verdict.blocked and not is_shadow:
             return await self._handle_blocked_completion(
                 req_id=req_id,
                 key_rec=key_rec,
@@ -1406,14 +1709,23 @@ class RelayGateway:
                 requested_model=requested_model,
                 verdict=verdict,
                 t0=t0,
+                protocol="openai",
             )
 
+        effective_lane = IsolationLane.PRIMARY if is_shadow else verdict.lane
+        routed_lane_override = (
+            f"shadow_{'blocked' if verdict.lane == IsolationLane.BLOCK else verdict.lane.value}"
+            if is_shadow and verdict.lane != IsolationLane.PRIMARY
+            else None
+        )
+        self._req_counters[(routed_lane_override or effective_lane.value, mode_lbl, "chat_completions")] += 1
+
         # 4. LANE = PRIMARY or QUARANTINE -> Route to corresponding upstream channel
-        channel = self._resolve_upstream_channel(verdict.lane)
+        channel = self._resolve_upstream_channel(effective_lane)
         if requested_model in channel.model_map:
             target_model = channel.model_map[requested_model]
         elif (
-            verdict.lane == IsolationLane.QUARANTINE or channel.fallback_to_default_model
+            effective_lane == IsolationLane.QUARANTINE or channel.fallback_to_default_model
         ) and channel.default_model:
             target_model = channel.default_model
         else:
@@ -1427,12 +1739,18 @@ class RelayGateway:
         is_stream = bool(payload.get("stream", False))
         resp_headers = (
             {
-                "X-VeriGuard-Lane": verdict.lane.value,
+                "X-VeriGuard-Lane": effective_lane.value,
+                "X-VeriGuard-Mode": mode_lbl,
                 "X-VeriGuard-Upstream": channel.name,
                 "X-VeriGuard-Target-Model": target_model,
                 "X-VeriGuard-Risk-Score": f"{verdict.risk_score:.3f}",
                 "X-VeriGuard-Guard-Ms": f"{verdict.latency_ms:.2f}",
                 "X-VeriGuard-Key-Status": key_rec.status if key_rec else "anonymous",
+                **(
+                    {"X-VeriGuard-Shadow-Lane": "blocked" if verdict.lane == IsolationLane.BLOCK else verdict.lane.value}
+                    if is_shadow
+                    else {}
+                ),
             }
             if self.config.expose_debug_headers
             else {}
@@ -1466,6 +1784,7 @@ class RelayGateway:
                 est_prompt_tok=est_prompt_tok,
                 resp_headers=resp_headers,
                 t0=t0,
+                routed_lane_override=routed_lane_override,
             )
 
         upstream_url = base_url.rstrip("/") + "/chat/completions"
@@ -1487,6 +1806,7 @@ class RelayGateway:
                 est_prompt_tok=est_prompt_tok,
                 resp_headers=resp_headers,
                 t0=t0,
+                routed_lane_override=routed_lane_override,
             )
 
         return await self._forward_non_streaming_upstream(
@@ -1502,7 +1822,385 @@ class RelayGateway:
             est_prompt_tok=est_prompt_tok,
             resp_headers=resp_headers,
             t0=t0,
+            routed_lane_override=routed_lane_override,
         )
+
+    async def handle_anthropic_messages(
+        self,
+        request: Request,
+        payload: Any,
+    ) -> JSONResponse | StreamingResponse:
+        """Anthropic-compatible POST /v1/messages (Claude Code / Anthropic SDK) with 3-Lane Safety & Shadow Mode."""
+        t0 = time.perf_counter()
+        req_id = uuid.uuid4().hex[:12]
+
+        if not isinstance(payload, dict):
+            return _anthropic_error(400, "Request body must be a JSON object.")
+        raw_msgs = payload.get("messages")
+        if not isinstance(raw_msgs, list) or not raw_msgs:
+            return _anthropic_error(400, "`messages` must be a non-empty list.")
+
+        requested_model = str(
+            payload.get("model")
+            or self._resolve_upstream_channel(IsolationLane.PRIMARY).default_model
+        )
+        key_rec, profile_name, auth_err = await self._authenticate_chat_request(
+            request, requested_model
+        )
+        if auth_err is not None:
+            # Translate error payload into Anthropic error envelope while preserving status & headers
+            try:
+                err_body = json.loads(auth_err.body.decode("utf-8"))
+                err_msg = err_body.get("error", {}).get("message", "Authentication or policy error.")
+            except Exception:
+                err_msg = "Authentication or policy error."
+            return _anthropic_error(
+                auth_err.status_code,
+                err_msg,
+                err_type="authentication_error" if auth_err.status_code == 401 else "permission_error",
+                headers=dict(auth_err.headers),
+            )
+
+        key_id = key_rec.key_id if key_rec else "anonymous"
+        key_label = key_rec.label if key_rec else "anonymous"
+        is_shadow = self._is_shadow_mode(key_rec)
+        mode_lbl = "shadow" if is_shadow else "enforce"
+
+        norm_msgs, norm_payload = _anthropic_to_inspection_inputs(payload)
+        verdict, primary_target, joined_all = await self._evaluate_chat_payload(
+            messages=norm_msgs,
+            payload=norm_payload,
+            profile_name=profile_name,
+            session_id=f"relay:{key_id}",
+            force_quarantine=(False if is_shadow else bool(key_rec and key_rec.status == "quarantined")),
+        )
+
+        if verdict.blocked and not is_shadow:
+            return await self._handle_blocked_completion(
+                req_id=req_id,
+                key_rec=key_rec,
+                key_id=key_id,
+                key_label=key_label,
+                requested_model=requested_model,
+                verdict=verdict,
+                t0=t0,
+                protocol="anthropic",
+            )
+
+        effective_lane = IsolationLane.PRIMARY if is_shadow else verdict.lane
+        routed_lane_override = (
+            f"shadow_{'blocked' if verdict.lane == IsolationLane.BLOCK else verdict.lane.value}"
+            if is_shadow and verdict.lane != IsolationLane.PRIMARY
+            else None
+        )
+        self._req_counters[(routed_lane_override or effective_lane.value, mode_lbl, "messages")] += 1
+
+        channel = self._resolve_upstream_channel(effective_lane)
+        if requested_model in channel.model_map:
+            target_model = channel.model_map[requested_model]
+        elif (
+            effective_lane == IsolationLane.QUARANTINE or channel.fallback_to_default_model
+        ) and channel.default_model:
+            target_model = channel.default_model
+        else:
+            target_model = requested_model
+
+        is_stream = bool(payload.get("stream", False))
+        resp_headers = (
+            {
+                "X-VeriGuard-Lane": effective_lane.value,
+                "X-VeriGuard-Mode": mode_lbl,
+                "X-VeriGuard-Upstream": channel.name,
+                "X-VeriGuard-Target-Model": target_model,
+                "X-VeriGuard-Risk-Score": f"{verdict.risk_score:.3f}",
+                "X-VeriGuard-Guard-Ms": f"{verdict.latency_ms:.2f}",
+                "X-VeriGuard-Key-Status": key_rec.status if key_rec else "anonymous",
+                **(
+                    {"X-VeriGuard-Shadow-Lane": "blocked" if verdict.lane == IsolationLane.BLOCK else verdict.lane.value}
+                    if is_shadow
+                    else {}
+                ),
+            }
+            if self.config.expose_debug_headers
+            else {}
+        )
+
+        est_prompt_tok = max(8, len(joined_all or primary_target) // 3)
+        if key_rec is not None:
+            reserved = await asyncio.to_thread(
+                self.key_store.reserve_tokens, key_rec.key_id, est_prompt_tok
+            )
+            if not reserved:
+                return _anthropic_error(
+                    429,
+                    f"Daily token quota exceeded ({key_rec.daily_token_limit}).",
+                    err_type="rate_limit_error",
+                )
+
+        use_real_http, base_url, api_key = self._resolve_upstream_credentials(channel)
+        if not use_real_http:
+            reply_text = (
+                f"[VeriGuard Anthropic Sandbox | lane={effective_lane.value} | upstream={channel.name}] "
+                f"Safely processed message ({len(primary_target)} chars)."
+            )
+            in_tok = max(8, len(primary_target) // 3)
+            out_tok = max(12, len(reply_text) // 3)
+            await asyncio.to_thread(
+                self.key_store.consume_tokens, key_id, (in_tok + out_tok) - est_prompt_tok
+            )
+            await asyncio.to_thread(
+                self._log_relay_and_audit,
+                req_id=req_id,
+                key_id=key_id,
+                key_label=key_label,
+                model=requested_model,
+                lane=verdict.lane,
+                upstream=channel.name,
+                verdict=verdict,
+                prompt_tokens=in_tok,
+                completion_tokens=out_tok,
+                total_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                routed_lane_override=routed_lane_override,
+            )
+            if is_stream:
+                async def _anthropic_sandbox_stream() -> AsyncIterator[bytes]:
+                    msg_start = {
+                        "type": "message_start",
+                        "message": {
+                            "id": f"msg_{req_id}",
+                            "type": "message",
+                            "role": "assistant",
+                            "model": target_model,
+                            "content": [],
+                            "stop_reason": None,
+                            "usage": {"input_tokens": in_tok, "output_tokens": 0},
+                        },
+                    }
+                    yield f"event: message_start\ndata: {json.dumps(msg_start, ensure_ascii=False)}\n\n".encode()
+                    yield b'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+                    for i in range(0, len(reply_text), 24):
+                        delta = {
+                            "type": "content_block_delta",
+                            "index": 0,
+                            "delta": {"type": "text_delta", "text": reply_text[i : i + 24]},
+                        }
+                        yield f"event: content_block_delta\ndata: {json.dumps(delta, ensure_ascii=False)}\n\n".encode()
+                    yield b'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n'
+                    msg_delta = {
+                        "type": "message_delta",
+                        "delta": {"stop_reason": "end_turn"},
+                        "usage": {"output_tokens": out_tok},
+                    }
+                    yield f"event: message_delta\ndata: {json.dumps(msg_delta, ensure_ascii=False)}\n\n".encode()
+                    yield b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+
+                return StreamingResponse(
+                    _anthropic_sandbox_stream(),
+                    media_type="text/event-stream",
+                    headers=resp_headers,
+                )
+            return JSONResponse(
+                content={
+                    "id": f"msg_{req_id}",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": target_model,
+                    "content": [{"type": "text", "text": reply_text}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": in_tok, "output_tokens": out_tok},
+                },
+                headers=resp_headers,
+            )
+
+        # Real HTTP forwarding to Anthropic-compatible /messages endpoint
+        forward_payload = dict(payload)
+        forward_payload["model"] = target_model
+        upstream_url = base_url.rstrip("/") + "/messages"
+        up_headers = {
+            "x-api-key": api_key,
+            "anthropic-version": request.headers.get("anthropic-version", "2023-06-01"),
+            "Content-Type": "application/json",
+        }
+        client = self._get_http_client()
+        req_timeout = httpx.Timeout(channel.timeout_seconds, connect=10.0)
+        if is_stream:
+            try:
+                req_obj = client.build_request(
+                    "POST", upstream_url, json=forward_payload, headers=up_headers, timeout=req_timeout
+                )
+                up_resp = await client.send(req_obj, stream=True)
+            except Exception as exc:
+                await asyncio.to_thread(self.key_store.consume_tokens, key_id, -est_prompt_tok)
+                logger.warning("Anthropic upstream stream error (%s): %s", channel.name, exc)
+                return _anthropic_error(
+                    502, f"Upstream channel '{channel.name}' unavailable.", err_type="api_error", headers=resp_headers
+                )
+            if up_resp.status_code >= 400:
+                err_raw = await up_resp.aread()
+                await up_resp.aclose()
+                await asyncio.to_thread(self.key_store.consume_tokens, key_id, -est_prompt_tok)
+                try:
+                    return JSONResponse(
+                        status_code=up_resp.status_code,
+                        content=json.loads(err_raw.decode("utf-8", errors="ignore")),
+                        headers=resp_headers,
+                    )
+                except Exception:
+                    return _anthropic_error(
+                        up_resp.status_code, f"Upstream returned HTTP {up_resp.status_code}.", err_type="api_error", headers=resp_headers
+                    )
+
+            async def _proxy_anthropic_sse() -> AsyncIterator[bytes]:
+                chars = 0
+                try:
+                    async for chunk in up_resp.aiter_bytes():
+                        chars += len(chunk)
+                        yield chunk
+                finally:
+                    try:
+                        await asyncio.shield(up_resp.aclose())
+                    except Exception:
+                        pass
+                    c_tok = max(1, chars // 12)
+                    try:
+                        await asyncio.shield(
+                            asyncio.to_thread(self.key_store.consume_tokens, key_id, c_tok)
+                        )
+                        await asyncio.shield(
+                            asyncio.to_thread(
+                                self._log_relay_and_audit,
+                                req_id=req_id,
+                                key_id=key_id,
+                                key_label=key_label,
+                                model=requested_model,
+                                lane=verdict.lane,
+                                upstream=channel.name,
+                                verdict=verdict,
+                                prompt_tokens=est_prompt_tok,
+                                completion_tokens=c_tok,
+                                total_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                                routed_lane_override=routed_lane_override,
+                            )
+                        )
+                    except Exception:
+                        pass
+
+            return StreamingResponse(_proxy_anthropic_sse(), media_type="text/event-stream", headers=resp_headers)
+
+        try:
+            up_resp = await client.post(
+                upstream_url, json=forward_payload, headers=up_headers, timeout=req_timeout
+            )
+        except Exception as exc:
+            await asyncio.to_thread(self.key_store.consume_tokens, key_id, -est_prompt_tok)
+            logger.warning("Anthropic upstream error (%s): %s", channel.name, exc)
+            return _anthropic_error(
+                502, f"Upstream channel '{channel.name}' unavailable.", err_type="api_error", headers=resp_headers
+            )
+
+        try:
+            data = up_resp.json()
+        except Exception:
+            await asyncio.to_thread(self.key_store.consume_tokens, key_id, -est_prompt_tok)
+            return _anthropic_error(
+                502, f"Upstream '{channel.name}' returned non-JSON HTTP {up_resp.status_code}.", err_type="api_error", headers=resp_headers
+            )
+        if up_resp.status_code >= 400:
+            await asyncio.to_thread(self.key_store.consume_tokens, key_id, -est_prompt_tok)
+            return JSONResponse(status_code=up_resp.status_code, content=data, headers=resp_headers)
+
+        if self.config.redact_dlp_egress and isinstance(data, dict) and isinstance(data.get("content"), list):
+            for blk in data["content"]:
+                if isinstance(blk, dict) and blk.get("type") == "text" and isinstance(blk.get("text"), str):
+                    blk["text"] = redact_sensitive(blk["text"])[0]
+
+        usage = data.get("usage") if isinstance(data, dict) and isinstance(data.get("usage"), dict) else {}
+        in_tok = int(usage.get("input_tokens", est_prompt_tok))
+        out_tok = int(usage.get("output_tokens", 0))
+        await asyncio.to_thread(
+            self.key_store.consume_tokens, key_id, (in_tok + out_tok) - est_prompt_tok
+        )
+        await asyncio.to_thread(
+            self._log_relay_and_audit,
+            req_id=req_id,
+            key_id=key_id,
+            key_label=key_label,
+            model=requested_model,
+            lane=verdict.lane,
+            upstream=channel.name,
+            verdict=verdict,
+            prompt_tokens=in_tok,
+            completion_tokens=out_tok,
+            total_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            routed_lane_override=routed_lane_override,
+        )
+        return JSONResponse(status_code=up_resp.status_code, content=data, headers=resp_headers)
+
+    async def handle_embeddings(
+        self,
+        request: Request,
+        payload: Any,
+    ) -> JSONResponse:
+        """OpenAI-compatible POST /v1/embeddings pass-through with virtual key auth & model allowlist."""
+        if not isinstance(payload, dict):
+            return _openai_error(400, "Request body must be a JSON object.", err_type="invalid_request_error")
+        raw_input = payload.get("input")
+        if isinstance(raw_input, str):
+            texts = [raw_input]
+        elif isinstance(raw_input, list) and raw_input and all(isinstance(x, str) for x in raw_input):
+            texts = raw_input[:128]
+        else:
+            return _openai_error(
+                400, "`input` must be a non-empty string or list of strings.", err_type="invalid_request_error"
+            )
+
+        requested_model = str(payload.get("model") or "text-embedding-3-small")
+        key_rec, _profile, auth_err = await self._authenticate_chat_request(request, requested_model)
+        if auth_err is not None:
+            return auth_err
+
+        self._req_counters[("primary", "enforce", "embeddings")] += 1
+        channel = self._resolve_upstream_channel(IsolationLane.PRIMARY)
+        use_real_http, base_url, api_key = self._resolve_upstream_credentials(channel)
+        if not use_real_http:
+            data_items = []
+            for idx, txt in enumerate(texts):
+                digest = hashlib.sha256(txt.encode("utf-8")).digest()
+                raw_vec = [((b / 127.5) - 1.0) for b in digest[:16]]
+                norm = math.sqrt(sum(v * v for v in raw_vec)) or 1.0
+                data_items.append(
+                    {"object": "embedding", "index": idx, "embedding": [round(v / norm, 6) for v in raw_vec]}
+                )
+            p_tok = sum(max(1, len(t) // 4) for t in texts)
+            if key_rec is not None:
+                await asyncio.to_thread(self.key_store.consume_tokens, key_rec.key_id, p_tok)
+            return JSONResponse(
+                content={
+                    "object": "list",
+                    "data": data_items,
+                    "model": requested_model,
+                    "usage": {"prompt_tokens": p_tok, "total_tokens": p_tok},
+                }
+            )
+
+        client = self._get_http_client()
+        try:
+            up_resp = await client.post(
+                base_url.rstrip("/") + "/embeddings",
+                json=payload,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                timeout=httpx.Timeout(channel.timeout_seconds, connect=10.0),
+            )
+            data = up_resp.json()
+        except Exception as exc:
+            logger.warning("Upstream embeddings error: %s", exc)
+            return _openai_error(502, f"Upstream channel '{channel.name}' unavailable.", err_type="upstream_error")
+        if up_resp.status_code < 400 and key_rec is not None and isinstance(data, dict):
+            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+            tot = int(usage.get("total_tokens", 0))
+            if tot > 0:
+                await asyncio.to_thread(self.key_store.consume_tokens, key_rec.key_id, tot)
+        return JSONResponse(status_code=up_resp.status_code, content=data)
 
     def _log_relay_and_audit(
         self,

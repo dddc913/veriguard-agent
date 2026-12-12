@@ -16,12 +16,17 @@ from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
 from veriguard.config import Settings, get_settings
 from veriguard.gateway.key_store import RelayKeyStore
-from veriguard.gateway.relay_proxy import RelayGateway, _maybe_create_l3_llm, _openai_error
+from veriguard.gateway.relay_proxy import (
+    RelayGateway,
+    _anthropic_error,
+    _maybe_create_l3_llm,
+    _openai_error,
+)
 from veriguard.kb.parser import parse_markdown_clauses
 from veriguard.kb.policy_compiler import compile_policy_from_clauses, compile_policy_from_path
 from veriguard.observability.audit_store import AuditEvent, PersistentAuditStore
@@ -110,11 +115,13 @@ class PolicyCompileRequest(BaseModel):
 class RelayKeyCreateRequest(BaseModel):
     label: str = Field(..., min_length=1, max_length=80)
     profile: Literal["strict", "standard", "permissive"] = "strict"
+    mode: Literal["inherit", "enforce", "shadow"] = "inherit"
     daily_token_limit: int = Field(default=200_000, ge=1000)
     rpm_limit: int = Field(default=60, ge=1, le=5000)
     quarantine_after_strikes: int = Field(default=2, ge=1, le=20)
     ban_after_strikes: int = Field(default=4, ge=2, le=50)
     allowed_models: list[str] = Field(default_factory=list)
+    expires_at: str = ""
 
     @model_validator(mode="after")
     def _validate_strike_order(self) -> RelayKeyCreateRequest:
@@ -124,7 +131,17 @@ class RelayKeyCreateRequest(BaseModel):
 
 
 class RelayKeyActionRequest(BaseModel):
-    action: Literal["ban", "unban", "quarantine", "reset_strikes", "decay_strike"]
+    action: Literal[
+        "ban",
+        "unban",
+        "quarantine",
+        "reset_strikes",
+        "decay_strike",
+        "rotate",
+        "set_shadow",
+        "set_enforce",
+        "set_inherit",
+    ]
 
 
 class RelayConfigUpdateRequest(BaseModel):
@@ -204,7 +221,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_hitl() -> HITLApprovalBroker:
         if "hitl" not in _state:
             _state["hitl"] = HITLApprovalBroker(
-                get_audit_store(), timeout_seconds=cfg.hitl_timeout_seconds
+                get_audit_store(),
+                timeout_seconds=cfg.hitl_timeout_seconds,
+                webhooks=get_relay_gateway().webhooks,
             )
         return _state["hitl"]
 
@@ -328,9 +347,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await gw.aclose()
 
     app = FastAPI(
-        title="VeriGuard AI Relay Content Isolation Proxy & Zero-Trust MCP Firewall",
+        title="VeriGuard Zero-Trust MCP Security Firewall & 3-Lane LLM Content Safety Gateway",
         version="3.1.0",
-        description="3-Lane Anti-Ban OpenAI Reverse Proxy (/v1/*), 4-Tier Jailbreak Guard & Zero-Trust MCP Firewall",
+        description="Zero-Trust MCP Firewall (stdio/HTTP) and OpenAI/Anthropic-compatible 3-Lane Content Safety Gateway",
         lifespan=lifespan,
     )
     app.state.admin_token = effective_admin_token
@@ -362,7 +381,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path = request.url.path
         if path == "/v1/moderations":
             limit = MAX_BODY_MODERATION
-        elif path == "/v1/chat/completions":
+        elif path in ("/v1/chat/completions", "/v1/messages", "/v1/embeddings"):
             limit = MAX_BODY_CHAT
         else:
             limit = MAX_BODY_DEFAULT
@@ -421,8 +440,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "status": "ok",
             "version": "3.1.0",
             "admin_auth_required": True,
+            "gateway_mode": gw.config.mode,
             "onnx_guard_loaded": bool(sec.onnx and sec.onnx.is_available),
             "safety_classifier_provider": gw.isolation.safety_classifier.config.provider,
+            "allowlist_rules": len(gw.config.allowlist),
+            "alert_webhooks": len(gw.config.alerts),
             "firewall_policy": get_policy().name,
             "relay_policy": gw.config.name,
         }
@@ -457,6 +479,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             expected_admin_token=effective_admin_token,
         )
 
+    @app.get("/metrics")
+    def prometheus_metrics() -> PlainTextResponse:
+        gw = get_relay_gateway()
+        return PlainTextResponse(
+            content=gw.render_prometheus_metrics(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
     @app.post("/v1/chat/completions")
     async def openai_chat_completions(request: Request):
         try:
@@ -467,17 +497,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         return await get_relay_gateway().handle_chat_completions(request, payload)
 
+    @app.post("/v1/messages")
+    async def anthropic_messages(request: Request):
+        try:
+            payload = await request.json()
+        except Exception:
+            return _anthropic_error(400, "Malformed JSON request body.")
+        return await get_relay_gateway().handle_anthropic_messages(request, payload)
+
+    @app.post("/v1/embeddings")
+    async def openai_embeddings(request: Request):
+        try:
+            payload = await request.json()
+        except Exception:
+            return _openai_error(
+                400, "Malformed JSON request body.", err_type="invalid_request_error", code="invalid_json"
+            )
+        return await get_relay_gateway().handle_embeddings(request, payload)
+
     # --- 0b. Authenticated Admin APIs (Relay Keys, Strikes, 3-Lane Stats & YAML Config) ---
     @app.post("/api/v1/relay/keys", dependencies=[Depends(require_admin)])
     def create_relay_key(req: RelayKeyCreateRequest) -> dict[str, Any]:
         raw_key, rec = get_relay_key_store().create_key(
             label=req.label,
             profile=req.profile,
+            mode=req.mode,
             daily_token_limit=req.daily_token_limit,
             rpm_limit=req.rpm_limit,
             quarantine_after_strikes=req.quarantine_after_strikes,
             ban_after_strikes=req.ban_after_strikes,
             allowed_models=req.allowed_models,
+            expires_at=req.expires_at,
         )
         return {"api_key": raw_key, "record": rec.model_dump()}
 
@@ -489,12 +539,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/v1/relay/keys/{key_id}/action", dependencies=[Depends(require_admin)])
     def action_relay_key(key_id: str, req: RelayKeyActionRequest) -> dict[str, Any]:
         ks = get_relay_key_store()
+        if req.action == "rotate":
+            rotated = ks.rotate_key(key_id)
+            if rotated is None:
+                raise HTTPException(status_code=404, detail="Relay API key not found")
+            new_raw, rec = rotated
+            return {"status": "ok", "api_key": new_raw, "record": rec.model_dump()}
         if req.action == "ban":
             rec = ks.set_status(key_id, "banned")
         elif req.action == "quarantine":
             rec = ks.set_status(key_id, "quarantined")
         elif req.action == "decay_strike":
             rec = ks.decay_one_strike(key_id)
+        elif req.action == "set_shadow":
+            rec = ks.set_mode(key_id, "shadow")
+        elif req.action == "set_enforce":
+            rec = ks.set_mode(key_id, "enforce")
+        elif req.action == "set_inherit":
+            rec = ks.set_mode(key_id, "inherit")
         else:
             rec = ks.set_status(key_id, "active", reset_strikes=True)
         if rec is None:
@@ -539,6 +601,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             "(SSRF protection). Edit relay_isolation.yaml on the host or set ALLOW_REMOTE_UPSTREAM_MUTATION=true."
                         ),
                     )
+            if any(a.allow_private_url for a in new_cfg.alerts):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Enabling allow_private_url on alert webhooks over HTTP is disabled by default (SSRF protection).",
+                )
 
         get_relay_gateway().reload_config(new_cfg)
         return {"status": "updated", "config": new_cfg.model_dump(), "yaml": new_cfg.to_yaml_str()}

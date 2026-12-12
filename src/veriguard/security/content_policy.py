@@ -101,6 +101,48 @@ class CustomIsolationRule(BaseModel):
         return v
 
 
+class AllowlistRule(BaseModel):
+    """Operator false-positive exemption rule (exempts matching non-obfuscated prompts)."""
+
+    rule_id: str
+    description: str = ""
+    pattern: str
+    categories: list[str] = Field(default_factory=list)
+
+    @field_validator("pattern")
+    @classmethod
+    def _validate_regex(cls, v: str) -> str:
+        try:
+            re.compile(v)
+        except re.error as exc:
+            raise ValueError(f"Invalid allowlist regex '{v}': {exc}") from exc
+        return v
+
+
+class WebhookTargetConfig(BaseModel):
+    """Async operational alert webhook target (generic JSON, Slack, Feishu/Lark, DingTalk)."""
+
+    url: str
+    format: Literal["generic", "slack", "feishu", "dingtalk"] = "generic"
+    events: list[str] = Field(
+        default_factory=lambda: ["key_quarantined", "key_banned", "mcp_rug_pull", "hitl_pending"]
+    )
+    allow_private_url: bool = False
+    timeout_seconds: float = Field(default=4.0, ge=0.5, le=15.0)
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, v: str) -> str:
+        clean = v.strip()
+        parsed = urlparse(clean)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError(f"Webhook URL must use http/https scheme: {clean}")
+        host = (parsed.hostname or "").lower()
+        if _is_forbidden_ssrf_host(host):
+            raise ValueError(f"Blocked SSRF cloud metadata or invalid webhook host: {host}")
+        return clean
+
+
 class IsolationProfile(BaseModel):
     description: str = ""
     quarantine_threshold: float = Field(default=0.35, ge=0.05, le=0.95)
@@ -164,6 +206,7 @@ class RelayIsolationConfig(BaseModel):
     version: str = "3.1"
     name: str = "default-relay-content-isolation"
     description: str = ""
+    mode: Literal["enforce", "shadow"] = "enforce"
     require_api_key: bool = False
     expose_debug_headers: bool = True
     redact_dlp_egress: bool = False
@@ -171,6 +214,7 @@ class RelayIsolationConfig(BaseModel):
     default_profile: str = "strict"
     routing: RoutingThresholds = Field(default_factory=RoutingThresholds)
     safety_classifier: SafetyClassifierConfig = Field(default_factory=SafetyClassifierConfig)
+    alerts: list[WebhookTargetConfig] = Field(default_factory=list)
     upstreams: dict[str, UpstreamChannelConfig] = Field(
         default_factory=lambda: {
             "primary": UpstreamChannelConfig(name="primary-pool", provider="env_or_sandbox"),
@@ -219,6 +263,7 @@ class RelayIsolationConfig(BaseModel):
         }
     )
     custom_rules: list[CustomIsolationRule] = Field(default_factory=list)
+    allowlist: list[AllowlistRule] = Field(default_factory=list)
 
     @classmethod
     def from_yaml(cls, path: Path | str) -> RelayIsolationConfig:
@@ -326,6 +371,7 @@ class ContentIsolationVerdict(BaseModel):
     obfuscation_flags: list[str] = Field(default_factory=list)
     decoded_payloads: list[dict[str, str]] = Field(default_factory=list)
     policy_refs: list[str] = Field(default_factory=list)
+    allowlist_matched: list[str] = Field(default_factory=list)
     session_cumulative_risk: float = 0.0
     latency_ms: float = 0.0
 
@@ -365,6 +411,9 @@ class ContentIsolationEngine:
         )
         self._compiled_custom_rules: list[tuple[CustomIsolationRule, re.Pattern[str]]] = [
             (r, re.compile(r.pattern)) for r in self.config.custom_rules
+        ]
+        self._compiled_allowlist: list[tuple[AllowlistRule, re.Pattern[str]]] = [
+            (a, re.compile(a.pattern)) for a in self.config.allowlist
         ]
 
     def close(self) -> None:
@@ -461,12 +510,31 @@ class ContentIsolationEngine:
                         )
                     break
 
+        # 3c. Operator Allowlist Exemptions (only applied on non-obfuscated plaintext prompts)
+        allowlist_matched: list[str] = []
+        if self._compiled_allowlist and not norm.obfuscation_flags:
+            exempt_all = False
+            exempt_cats: set[str] = set()
+            for arule, apat in self._compiled_allowlist:
+                if apat.search(norm.normalized):
+                    allowlist_matched.append(arule.rule_id)
+                    if not arule.categories:
+                        exempt_all = True
+                    else:
+                        exempt_cats.update(arule.categories)
+            if allowlist_matched:
+                if exempt_all:
+                    findings = []
+                    custom_force_quarantine = False
+                elif exempt_cats:
+                    findings = [f for f in findings if f.category not in exempt_cats]
+
         # 4. Aggregate category scores respecting active profile's blocked_categories
         blocked_cat_set = set(profile.blocked_categories)
         cat_scores: dict[str, float] = {}
         blocking_score = 0.0
         blocking_findings: list[ThreatFinding] = []
-        overall_score = base.risk_score
+        overall_score = 0.0 if allowlist_matched else base.risk_score
 
         for f in findings:
             cat_scores[f.category] = max(cat_scores.get(f.category, 0.0), f.score)
@@ -534,8 +602,12 @@ class ContentIsolationEngine:
                 )
         else:
             lane = IsolationLane.PRIMARY
-            layer = "DLP" if base.dlp_redactions else "PASS"
-            reason = "低风险正常流量，放行至主号池"
+            if allowlist_matched:
+                layer = "ALLOWLIST"
+                reason = f"命中运维白名单豁免（{', '.join(allowlist_matched)}），放行至主通道"
+            else:
+                layer = "DLP" if base.dlp_redactions else "PASS"
+                reason = "低风险正常流量，放行至主通道"
 
         categories = list(dict.fromkeys(k for k, sc in cat_scores.items() if sc >= 0.30))
         policy_refs = list(dict.fromkeys(f.policy_ref for f in findings if f.policy_ref))
@@ -556,6 +628,7 @@ class ContentIsolationEngine:
             obfuscation_flags=base.obfuscation_flags,
             decoded_payloads=base.decoded_payloads,
             policy_refs=policy_refs,
+            allowlist_matched=allowlist_matched,
             session_cumulative_risk=base.session_cumulative_risk,
             latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
         )

@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from veriguard.observability.audit_store import PersistentAuditStore
+from veriguard.observability.webhooks import WebhookDispatcher
 
 
 class ApprovalDecision(BaseModel):
@@ -26,10 +27,12 @@ class HITLApprovalBroker:
         audit_store: PersistentAuditStore,
         timeout_seconds: float = 60.0,
         poll_interval_seconds: float = 0.25,
+        webhooks: WebhookDispatcher | None = None,
     ) -> None:
         self.audit_store = audit_store
         self.timeout_seconds = timeout_seconds
         self.poll_interval_seconds = poll_interval_seconds
+        self.webhooks = webhooks
         self._waiters: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
 
     def submit_request(
@@ -42,7 +45,7 @@ class HITLApprovalBroker:
         reason: str,
         policy_refs: list[str],
     ) -> str:
-        return self.audit_store.create_approval(
+        approval_id = self.audit_store.create_approval(
             session_id=session_id,
             role=role,
             tool_name=tool_name,
@@ -50,6 +53,19 @@ class HITLApprovalBroker:
             reason=reason,
             policy_refs=policy_refs,
         )
+        if self.webhooks is not None:
+            self.webhooks.emit(
+                "hitl_pending",
+                f"MCP tool '{tool_name}' awaiting human approval ({approval_id})",
+                {
+                    "approval_id": approval_id,
+                    "tool_name": tool_name,
+                    "role": role,
+                    "session_id": session_id,
+                    "reason": reason[:180],
+                },
+            )
+        return approval_id
 
     def decide(self, approval_id: str, *, approve: bool, reviewer_note: str = "") -> bool:
         status = "approved" if approve else "rejected"

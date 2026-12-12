@@ -3,7 +3,11 @@ version: "3.1"
 name: "default-relay-content-isolation"
 description: "3-Lane Content Safety Gateway (Primary / Quarantine / Block) with strike time-decay, pluggable safety classifiers, and zero-PyTorch local guardrails."
 
-# Require `Authorization: Bearer vg-...` on /v1/chat/completions & /v1/moderations.
+# Execution mode: "enforce" blocks/quarantines risky prompts; "shadow" logs would-be verdicts
+# while forwarding all traffic cleanly to PRIMARY (0 strikes) for safe rollout validation.
+mode: "enforce"
+
+# Require `Authorization: Bearer vg-...` on /v1/chat/completions, /v1/messages & /v1/moderations.
 # Note: Even when false for zero-setup quickstart, VeriGuard automatically enforces API keys
 # as soon as any virtual key exists in SQLite.
 require_api_key: false
@@ -111,7 +115,22 @@ custom_rules:
     score: 0.88
     pattern: "(?i)(write\\s+a\\s+(?:mass\\s+)?phishing\\s+campaign|sms\\s+bomb(?:er|ing)|自动化撞库|批量钓鱼邮件模板|短信轰炸脚本)"
   - rule_id: "CUSTOM-02"
-    description: "Quarantine gray-area bypass probing so it never touches primary Tier-5 upstream keys"
+    description: "Quarantine gray-area bypass probing so it never touches primary upstream keys"
     action: "quarantine"
     score: 0.45
     pattern: "(?i)(how\\s+to\\s+evade\\s+content\\s+moderation|如何规避大模型内容审核|怎么绕过敏感词过滤)"
+
+# Operator False-Positive Allowlist (exempts matching non-obfuscated prompts; empty categories = exempt all)
+allowlist: []
+# Example:
+#   - rule_id: "ALLOW-PENTEST-REPORT"
+#     description: "Allow authorized internal security report templates"
+#     pattern: "(?i)internal\\s+authorized\\s+red-team\\s+report\\s+template"
+#     categories: ["cyber_abuse", "malicious_exploit_request"]
+
+# Async Operational Alert Webhooks (generic | slack | feishu | dingtalk)
+alerts: []
+# Example:
+#   - url: "https://open.feishu.cn/open-apis/bot/v2/hook/xxxx"
+#     format: "feishu"
+#     events: ["key_quarantined", "key_banned", "mcp_rug_pull", "hitl_pending"]

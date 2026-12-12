@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import secrets
@@ -13,7 +14,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -23,6 +24,7 @@ class RelayKeyRecord(BaseModel):
     key_prefix: str
     label: str
     profile: str = "strict"
+    mode: Literal["inherit", "enforce", "shadow"] = "inherit"
     status: str = "active"  # active | quarantined | banned
     strikes: int = 0
     quarantine_after_strikes: int = 2
@@ -33,9 +35,31 @@ class RelayKeyRecord(BaseModel):
     allowed_models: list[str] = Field(default_factory=list)
     rpm_limit: int = 60
     created_at: str = ""
+    expires_at: str = ""
     last_used_at: str = ""
     last_strike_at: str = ""
     last_violation_reason: str = ""
+
+    def is_expired(self, now_dt: datetime | None = None) -> bool:
+        if not self.expires_at:
+            return False
+        try:
+            exp = datetime.fromisoformat(self.expires_at)
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=UTC)
+            return (now_dt or datetime.now(UTC)) >= exp
+        except ValueError:
+            return False
+
+    def is_model_allowed(self, model: str) -> bool:
+        if not self.allowed_models or not model:
+            return True
+        target = model.strip().lower()
+        return any(
+            fnmatch.fnmatch(target, pat.strip().lower())
+            for pat in self.allowed_models
+            if pat.strip()
+        )
 
 
 class RelayTrafficEvent(BaseModel):
@@ -105,6 +129,7 @@ class RelayKeyStore:
                     key_hash TEXT UNIQUE NOT NULL,
                     label TEXT NOT NULL,
                     profile TEXT NOT NULL DEFAULT 'strict',
+                    mode TEXT NOT NULL DEFAULT 'inherit',
                     status TEXT NOT NULL DEFAULT 'active',
                     strikes INTEGER NOT NULL DEFAULT 0,
                     quarantine_after_strikes INTEGER NOT NULL DEFAULT 2,
@@ -115,6 +140,7 @@ class RelayKeyStore:
                     allowed_models_json TEXT NOT NULL DEFAULT '[]',
                     rpm_limit INTEGER NOT NULL DEFAULT 60,
                     created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL DEFAULT '',
                     last_used_at TEXT NOT NULL DEFAULT '',
                     last_strike_at TEXT NOT NULL DEFAULT '',
                     last_violation_reason TEXT NOT NULL DEFAULT ''
@@ -149,6 +175,14 @@ class RelayKeyStore:
             if "last_strike_at" not in cols:
                 conn.execute(
                     "ALTER TABLE relay_api_keys ADD COLUMN last_strike_at TEXT NOT NULL DEFAULT ''"
+                )
+            if "mode" not in cols:
+                conn.execute(
+                    "ALTER TABLE relay_api_keys ADD COLUMN mode TEXT NOT NULL DEFAULT 'inherit'"
+                )
+            if "expires_at" not in cols:
+                conn.execute(
+                    "ALTER TABLE relay_api_keys ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''"
                 )
 
     @staticmethod
@@ -187,6 +221,7 @@ class RelayKeyStore:
             key_prefix=r["key_prefix"],
             label=r["label"],
             profile=r["profile"],
+            mode=r["mode"] if "mode" in keys and r["mode"] in ("inherit", "enforce", "shadow") else "inherit",
             status=r["status"],
             strikes=int(r["strikes"]),
             quarantine_after_strikes=int(r["quarantine_after_strikes"]),
@@ -197,6 +232,7 @@ class RelayKeyStore:
             allowed_models=json.loads(r["allowed_models_json"]),
             rpm_limit=int(r["rpm_limit"]),
             created_at=r["created_at"],
+            expires_at=r["expires_at"] if "expires_at" in keys else "",
             last_used_at=r["last_used_at"],
             last_strike_at=r["last_strike_at"] if "last_strike_at" in keys else "",
             last_violation_reason=r["last_violation_reason"],
@@ -207,11 +243,13 @@ class RelayKeyStore:
         *,
         label: str,
         profile: str = "strict",
+        mode: Literal["inherit", "enforce", "shadow"] = "inherit",
         daily_token_limit: int = 200_000,
         rpm_limit: int = 60,
         quarantine_after_strikes: int = 2,
         ban_after_strikes: int = 4,
         allowed_models: list[str] | None = None,
+        expires_at: str = "",
     ) -> tuple[str, RelayKeyRecord]:
         """Issue a new downstream virtual API key (`vg-live-...`). Returns raw key ONCE."""
         raw_key = f"vg-live-{secrets.token_hex(16)}"
@@ -220,16 +258,17 @@ class RelayKeyStore:
         now = datetime.now(UTC).isoformat()
         today = _today_utc()
         models = list(allowed_models or [])
+        eff_mode = mode if mode in ("inherit", "enforce", "shadow") else "inherit"
 
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO relay_api_keys (
-                    key_id, key_prefix, key_hash, label, profile, status,
+                    key_id, key_prefix, key_hash, label, profile, mode, status,
                     strikes, quarantine_after_strikes, ban_after_strikes,
                     daily_token_limit, daily_tokens_used, tokens_reset_date,
-                    allowed_models_json, rpm_limit, created_at
-                ) VALUES (?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, 0, ?, ?, ?, ?)
+                    allowed_models_json, rpm_limit, created_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, 0, ?, ?, ?, ?, ?)
                 """,
                 (
                     key_id,
@@ -237,6 +276,7 @@ class RelayKeyStore:
                     _hash_key(raw_key),
                     label,
                     profile,
+                    eff_mode,
                     quarantine_after_strikes,
                     ban_after_strikes,
                     daily_token_limit,
@@ -244,6 +284,7 @@ class RelayKeyStore:
                     json.dumps(models, ensure_ascii=False),
                     rpm_limit,
                     now,
+                    expires_at.strip(),
                 ),
             )
             row = conn.execute("SELECT * FROM relay_api_keys WHERE key_id = ?", (key_id,)).fetchone()
@@ -413,6 +454,33 @@ class RelayKeyStore:
             )
             updated = conn.execute("SELECT * FROM relay_api_keys WHERE key_id = ?", (key_id,)).fetchone()
         return self._row_to_key(updated) if updated else None
+
+    def set_mode(
+        self, key_id: str, mode: Literal["inherit", "enforce", "shadow"]
+    ) -> RelayKeyRecord | None:
+        eff_mode = mode if mode in ("inherit", "enforce", "shadow") else "inherit"
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE relay_api_keys SET mode = ? WHERE key_id = ?", (eff_mode, key_id)
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM relay_api_keys WHERE key_id = ?", (key_id,)).fetchone()
+        return self._row_to_key(row) if row else None
+
+    def rotate_key(self, key_id: str) -> tuple[str, RelayKeyRecord] | None:
+        """Atomically replace a key's secret hash while preserving quotas, profile, and metadata."""
+        raw_key = f"vg-live-{secrets.token_hex(16)}"
+        key_prefix = f"{raw_key[:14]}...{raw_key[-4:]}"
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE relay_api_keys SET key_hash = ?, key_prefix = ? WHERE key_id = ?",
+                (_hash_key(raw_key), key_prefix, key_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM relay_api_keys WHERE key_id = ?", (key_id,)).fetchone()
+        return (raw_key, self._row_to_key(row)) if row else None
 
     def reserve_tokens(self, key_id: str, estimated_tokens: int) -> bool:
         """Atomically check & reserve estimated tokens against daily_token_limit to prevent quota races."""
