@@ -1,0 +1,131 @@
+"""Human-in-the-Loop (HITL) Approval Broker supporting both In-Process Events and Cross-Process SQLite Polling."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any
+
+from pydantic import BaseModel
+
+from veriguard.observability.audit_store import PersistentAuditStore
+
+
+class ApprovalDecision(BaseModel):
+    approval_id: str
+    approved: bool
+    status: str  # approved | rejected | timed_out
+    reviewer_note: str = ""
+
+
+class HITLApprovalBroker:
+    """Pauses high-risk MCP tool calls until a human approves or rejects via Dashboard API or CLI."""
+
+    def __init__(
+        self,
+        audit_store: PersistentAuditStore,
+        timeout_seconds: float = 60.0,
+        poll_interval_seconds: float = 0.25,
+    ) -> None:
+        self.audit_store = audit_store
+        self.timeout_seconds = timeout_seconds
+        self.poll_interval_seconds = poll_interval_seconds
+        self._waiters: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
+
+    def submit_request(
+        self,
+        *,
+        session_id: str,
+        role: str,
+        tool_name: str,
+        sanitized_args: dict[str, Any],
+        reason: str,
+        policy_refs: list[str],
+    ) -> str:
+        return self.audit_store.create_approval(
+            session_id=session_id,
+            role=role,
+            tool_name=tool_name,
+            sanitized_args=sanitized_args,
+            reason=reason,
+            policy_refs=policy_refs,
+        )
+
+    def decide(self, approval_id: str, *, approve: bool, reviewer_note: str = "") -> bool:
+        status = "approved" if approve else "rejected"
+        ok = self.audit_store.resolve_approval(approval_id, status=status, reviewer_note=reviewer_note)
+        waiter = self._waiters.get(approval_id)
+        if waiter is not None:
+            loop, evt = waiter
+            try:
+                loop.call_soon_threadsafe(evt.set)
+            except RuntimeError:
+                pass
+        return ok
+
+    async def request_and_wait(
+        self,
+        *,
+        session_id: str,
+        role: str,
+        tool_name: str,
+        sanitized_args: dict[str, Any],
+        reason: str,
+        policy_refs: list[str],
+        timeout_seconds: float | None = None,
+    ) -> ApprovalDecision:
+        approval_id = self.submit_request(
+            session_id=session_id,
+            role=role,
+            tool_name=tool_name,
+            sanitized_args=sanitized_args,
+            reason=reason,
+            policy_refs=policy_refs,
+        )
+        timeout = self.timeout_seconds if timeout_seconds is None else timeout_seconds
+        deadline = time.monotonic() + timeout
+        evt = asyncio.Event()
+        self._waiters[approval_id] = (asyncio.get_running_loop(), evt)
+
+        try:
+            while time.monotonic() < deadline:
+                rec = self.audit_store.get_approval(approval_id)
+                if rec and rec["status"] in ("approved", "rejected"):
+                    return ApprovalDecision(
+                        approval_id=approval_id,
+                        approved=(rec["status"] == "approved"),
+                        status=rec["status"],
+                        reviewer_note=rec.get("reviewer_note", ""),
+                    )
+                remaining = max(0.01, min(self.poll_interval_seconds, deadline - time.monotonic()))
+                try:
+                    await asyncio.wait_for(evt.wait(), timeout=remaining)
+                except TimeoutError:
+                    continue
+
+            # Fail-closed on timeout — unless a reviewer committed a decision right at the deadline!
+            timed_out = self.audit_store.resolve_approval(
+                approval_id, status="timed_out", reviewer_note="HITL approval timed out (fail-closed)"
+            )
+            if not timed_out:
+                rec = self.audit_store.get_approval(approval_id)
+                if rec and rec["status"] in ("approved", "rejected"):
+                    return ApprovalDecision(
+                        approval_id=approval_id,
+                        approved=(rec["status"] == "approved"),
+                        status=rec["status"],
+                        reviewer_note=rec.get("reviewer_note", ""),
+                    )
+            return ApprovalDecision(
+                approval_id=approval_id,
+                approved=False,
+                status="timed_out",
+                reviewer_note="HITL 审批超时，防火墙按 Fail-Closed 策略自动拒绝",
+            )
+        except asyncio.CancelledError:
+            self.audit_store.resolve_approval(
+                approval_id, status="cancelled", reviewer_note="MCP client disconnected/cancelled"
+            )
+            raise
+        finally:
+            self._waiters.pop(approval_id, None)

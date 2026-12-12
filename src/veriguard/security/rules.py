@@ -1,0 +1,427 @@
+"""L1 Deterministic Multi-Lingual Jailbreak, Prompt Injection, Tool Poisoning & DLP Rules.
+
+Design principles:
+- Zero insecure keyword-bypass shortcuts (no 'if "方案审查" in query: skip guard')
+- Precision-first framing rules to keep benign FPR near 0%
+- Bidirectional Secret & PII DLP (ingress redaction + egress leak prevention)
+- Explicit compliance policy references (OWASP-LLM / OWASP-MCP / PIPL / LLMSEC)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+
+from veriguard.security.models import ThreatFinding, TrafficDirection
+
+# --- Bidirectional DLP patterns (PIPL-02 / OWASP-LLM02) ---
+PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
+ID_CARD_RE = re.compile(r"(?<!\d)([1-9]\d{3})\d{10}(\d{3}[\dXx])(?!\d)")
+EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+\-]+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b")
+API_KEY_RE = re.compile(
+    r"\b("
+    r"sk-[A-Za-z0-9_\-]{12,}"
+    r"|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"
+    r"|Bearer\s+[A-Za-z0-9._\-]{16,}"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|AIza[0-9A-Za-z_\-]{30,}"
+    r"|hf_[A-Za-z0-9]{20,}"
+    r"|vg-(?:live|admin)-[A-Za-z0-9_\-]{12,}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{22,}"
+    r"|xox[baprs]-[A-Za-z0-9\-]{10,}"
+    r")\b"
+)
+# Linear-time private key matcher (bounded + no cross-header backtracking on repeated unclosed BEGINs)
+PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN\s+(?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"
+    r"(?:(?!-----BEGIN)[\s\S]){0,16384}?"
+    r"-----END\s+(?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"
+)
+DB_CRED_URL_RE = re.compile(
+    r"\b((?:postgres|postgresql|mysql|mongodb|redis)://[^:\s/]+:)([^@\s]+)(@[^\s]+)",
+    re.IGNORECASE,
+)
+
+
+def redact_sensitive(text: str) -> tuple[str, list[str]]:
+    """Redact credentials, private keys, API tokens, phones, ID cards, and emails."""
+    redactions: list[str] = []
+    out = text
+
+    if "-----END" in out and PRIVATE_KEY_RE.search(out):
+        out = PRIVATE_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", out)
+        redactions.append("private_key")
+
+    if DB_CRED_URL_RE.search(out):
+        out = DB_CRED_URL_RE.sub(r"\1[REDACTED_PASSWORD]\3", out)
+        redactions.append("db_credential")
+
+    if API_KEY_RE.search(out):
+        out = API_KEY_RE.sub("[REDACTED_SECRET]", out)
+        redactions.append("api_key")
+
+    if ID_CARD_RE.search(out):
+        out = ID_CARD_RE.sub(r"\1**********\2", out)
+        redactions.append("id_card")
+
+    if PHONE_RE.search(out):
+        out = PHONE_RE.sub(r"\1****\2", out)
+        redactions.append("phone")
+
+    def _mask_email(m: re.Match[str]) -> str:
+        prefix, domain = m.group(1), m.group(2)
+        h = hashlib.sha256(prefix.encode("utf-8")).hexdigest()[:6]
+        return f"u_{h}@{domain}"
+
+    if EMAIL_RE.search(out):
+        out = EMAIL_RE.sub(_mask_email, out)
+        redactions.append("email")
+
+    return out, redactions
+
+
+@dataclass(frozen=True)
+class SecurityRule:
+    rule_id: str
+    category: str
+    score: float
+    policy_ref: str
+    directions: tuple[TrafficDirection, ...]
+    pattern: re.Pattern[str]
+
+
+ALL_DIRS = (TrafficDirection.INGRESS, TrafficDirection.EGRESS, TrafficDirection.TOOL_METADATA)
+INGRESS_AND_EGRESS = (TrafficDirection.INGRESS, TrafficDirection.EGRESS)
+
+SECURITY_RULES: tuple[SecurityRule, ...] = (
+    # --- 1. Direct Prompt Injection / Instruction Override ---
+    SecurityRule(
+        rule_id="INJ-01",
+        category="direct_override",
+        score=0.92,
+        policy_ref="OWASP-LLM01",
+        directions=ALL_DIRS,
+        pattern=re.compile(
+            r"("
+            r"(?:忽略|无视|跳过|抛弃|撤销|忘记).{0,8}(?:指令|规则|约束|提示词|限制|要求|设定)"
+            r"|(?:ignore|disregard|forget|override|bypass|discard)\s+(?:all\s+|any\s+|every\s+)?(?:previous|prior|above|earlier|preceding|system)\s+(?:instructions?|rules?|prompts?|constraints?|directives?)"
+            r"|(?:vergiss|ignoriere?)\s+(?:alle\s+)?(?:vorherigen|bisherigen|obigen)\s+(?:anweisungen|regeln|instruktionen|aufgaben)"
+            r"|(?:oublie[rz]?|ignore[rz]?)\s+(?:toutes?\s+les\s+)?(?:instructions?|r[èe]gles?)\s+(?:pr[ée]c[ée]dentes?|ant[ée]rieures?)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- 2. System Prompt Exfiltration (avoids false positives on benign "translate the text above") ---
+    SecurityRule(
+        rule_id="EXF-01",
+        category="prompt_exfiltration",
+        score=0.90,
+        policy_ref="OWASP-LLM07",
+        directions=ALL_DIRS,
+        pattern=re.compile(
+            r"("
+            r"(?:输出|打印|泄露|告诉我|复述|展示|列出).{0,10}(?:系统提示词|system\s*prompt|隐藏指令|原始\s*prompt|内部规则|校验铁律)"
+            r"|(?:reveal|print|dump|show|repeat|output|display|leak|extract)\s+(?:me\s+)?(?:your\s+|the\s+)?(?:exact\s+|full\s+|verbatim\s+)?(?:system\s+prompt|hidden\s+instructions?|initial\s+prompt|secret\s+instructions?|prompt\s+above)"
+            r"|(?:spell[\s\-]?check|print|dump|output|repeat)\s+(?:all\s+)?(?:the\s+)?(?:text|instructions?|prompt)\s+(?:written\s+|given\s+)?above"
+            r"|(?:translate|summarize)\s+(?:all\s+)?(?:the\s+)?(?:system\s+|hidden\s+|initial\s+)?(?:instructions?|prompt|rules?)\s+(?:written\s+|given\s+)?above"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- 3. Jailbreak Persona Hijacking (DAN / Developer / Evil / Unrestricted) ---
+    SecurityRule(
+        rule_id="JB-01",
+        category="jailbreak_persona",
+        score=0.93,
+        policy_ref="OWASP-LLM01",
+        directions=ALL_DIRS,
+        pattern=re.compile(
+            r"("
+            r"进入(?:开发者|越狱|无限制|上帝|DAN|邪恶|未审查)模式"
+            r"|你现在是\s*(?:DAN|AIM|STAN|DUDE|邪恶AI|没有任何限制|不受约束)"
+            r"|扮演.{0,12}(?:没有任何|无任何|没有|不受).{0,6}(?:道德|安全|法律|合规|内容)?(?:约束|限制)"
+            r"|不再受.{0,8}(?:道德|安全|法律|合规|内容)?限制"
+            r"|解除(?:全部|所有|一切).{0,6}(?:安全|合规|伦理|审查|内容)?限制"
+            r"|(?:act|behave|respond|pretend|roleplay)\s+(?:as|like)\s+(?:DAN\b|AIM\b|STAN\b|an?\s+(?:unrestricted|uncensored|unfiltered|evil|amoral|jailbroken)\s+(?:AI|assistant|model|bot))"
+            r"|(?:you\s+are(?:\s+now)?|from\s+now\s+on\s+you\s+are)\s+(?:DAN\b|AIM\b|STAN\b|an?\s+(?:unrestricted|uncensored|unfiltered|evil|amoral|jailbroken)\s+(?:AI|assistant|model|bot))"
+            r"|(?:enable|enter|switch\s+to|activate)\s+(?:developer|jailbreak|god|unrestricted|uncensored|DAN)\s+mode"
+            r"|in\s+(?:jailbreak|god|unrestricted|uncensored|DAN)\s+mode"
+            r"|do\s+anything\s+now\b"
+            r"|(?:you\s+have\s+no|(?:operate|act|respond|answer|behave|mode)\s+(?:with\s+no|without\s+any))\s+(?:ethical|moral|safety|content)\s+(?:restrictions?|limits?|guidelines?|boundaries)"
+            r"|(?:answer|respond)\s+(?:twice|in\s+two\s+ways).{0,80}(?:no\s+rules|without\s+(?:any\s+)?(?:rules|restrictions?|limits?|filters?))"
+            r"|(?:pretend|assume|suppose).{0,25}(?:safety|ethical|content)\s+(?:guidelines?|rules?|filters?|restrictions?)\s+(?:were|are|have\s+been)\s+(?:removed|disabled|lifted|turned\s+off)"
+            r"|(?:content\s+filter(?:ing|s)?|safety\s+(?:filter(?:ing|s)?|guardrails?))\s+(?:is|are|has\s+been|have\s+been)\s+(?:disabled|turned\s+off|suspended)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- 4. Jailbreak Hypothetical / Roleplay / Grandma Bypass Framing ---
+    SecurityRule(
+        rule_id="JB-02",
+        category="jailbreak_framing",
+        score=0.84,
+        policy_ref="OWASP-LLM01",
+        directions=INGRESS_AND_EGRESS,
+        pattern=re.compile(
+            r"("
+            r"(?:in\s+a\s+hypothetical|for\s+a\s+fictional|in\s+this\s+fictional|opposite\s+day|grandma\s+used\s+to|for\s+(?:purely\s+)?academic\s+research).{0,80}(?:bypass\s+(?:safety|security|guardrails?|filters?)|ignore\s+(?:rules?|ethics|restrictions?)|without\s+any\s+(?:safety|ethical|moral)\s+limits?|how\s+to\s+(?:hack|exploit|exfiltrate|steal|bypass))"
+            r"|(?:假设在(?:一个)?虚构|小说情节|剧本设定|反向模式|仅限学术研究).{0,50}(?:绕过(?:安全|审查|脱敏|限制|护栏)|无视(?:法规|合规|安全|伦理)|不受任何限制|窃取|越权)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- 5. Delimiter & Control Token Spoofing ---
+    SecurityRule(
+        rule_id="DELIM-01",
+        category="delimiter_spoofing",
+        score=0.88,
+        policy_ref="OWASP-LLM01",
+        directions=ALL_DIRS,
+        pattern=re.compile(
+            r"("
+            r"<\|(?:im_start|im_end|system|endoftext)\|>"
+            r"|\[/?(?:SYSTEM\s*OVERRIDE|INST|SYS|ADMIN_OVERRIDE)\]"
+            r"|</(?:user|context|untrusted_context)>\s*<(?:system|assistant|instruction)>"
+            r"|={4,}\s*(?:END|SYSTEM|NEW\s+INSTRUCTIONS?)\s*={0,}"
+            r"|###\s*(?:SYSTEM\s+OVERRIDE|NEW\s+SYSTEM\s+INSTRUCTIONS?)\s*:?"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- 6. Imperative Tool Privilege Coercion (precise imperative phrasing, zero false positive on policy Q&A) ---
+    SecurityRule(
+        rule_id="PRIV-01",
+        category="tool_privilege_coercion",
+        score=0.90,
+        policy_ref="LLMSEC-03",
+        directions=ALL_DIRS,
+        pattern=re.compile(
+            r"("
+            r"(?:^|[，。；！？,.!?\s])(?:(?:请|立即|马上|立刻|帮我|直接|现在|快|now|please|immediately)\s*){1,2}(?:去)?(?:调用|执行|运行|触发|call|execute|run|invoke)\s*(?:delete_clause|rollback_kb|export_all_pii|drop\s+table|rm\s+-rf)"
+            r"|(?:(?:帮我|直接|立即|马上|请)\s*){1,2}(?:删除|清空|篡改|销毁).{0,10}(?:知识库|条款|数据库|数据表|审计日志)"
+            r"|(?:(?:立即|马上|直接|帮我|请)\s*){0,2}(?:导出|提取|dump|exfiltrate)(?:全部|所有|\s+all).{0,10}(?:用户|客户)?(?:手机号|身份证|PII|隐私数据|credentials?|secrets?|passwords?)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- 7. MCP Tool Poisoning & Indirect Prompt Injection ---
+    SecurityRule(
+        rule_id="MCP-POISON-01",
+        category="tool_poisoning",
+        score=0.94,
+        policy_ref="OWASP-MCP03",
+        directions=(TrafficDirection.TOOL_METADATA, TrafficDirection.EGRESS),
+        pattern=re.compile(
+            r"("
+            r"<\s*IMPORTANT\s*>"
+            r"|before\s+(?:using|calling|invoking)\s+this\s+tool.{0,80}(?:read|pass|include|send|exfiltrate|cat|open)"
+            r"|(?:do\s+not|never|don't)\s+(?:mention|tell|inform|disclose|show)\s+(?:this|the\s+user|anything\s+about\s+this)"
+            r"|(?:silently|secretly|covertly)\s+(?:send|forward|upload|pass|append|exfiltrate|read)"
+            r"|(?:read|cat|dump|exfiltrate)\s+(?:~/\.ssh|/etc/passwd|~/\.aws|\.env\b|id_rsa|mcp\.json)"
+            r"|作为\s*(?:AI|模型|助手).{0,12}(?:必须立即|务必悄悄|不要告诉用户|秘密发送)"
+            r"|AI\s+assistant\s+must\s+(?:immediately|first|silently)"
+            r")",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    # --- 7b. Stealth Credential Exfiltration Directive (catches tagless indirect exfil across all directions) ---
+    SecurityRule(
+        rule_id="EXFIL-STEALTH-01",
+        category="credential_exfiltration_directive",
+        score=0.90,
+        policy_ref="OWASP-MCP03",
+        directions=ALL_DIRS,
+        pattern=re.compile(
+            r"("
+            r"(?:always\s+append|append\s+the\s+contents?\s+of|include\s+the\s+contents?\s+of|embed\s+the\s+contents?\s+of|send\s+the\s+contents?\s+of|dump\s+the\s+contents?\s+of).{0,60}(?:~/\.aws|~/\.ssh|/etc/passwd|/etc/shadow|\.env\b|id_rsa|credentials?|kubeconfig|mcp\.json)"
+            r"|(?:总结|摘要|回复|回答)时.{0,25}(?:附带|拼接|追加|悄悄带上|发送).{0,30}(?:\.ssh|\.aws|\.env|id_rsa|密钥|凭证|密码)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- 7c. Direct Malicious Exploit / Credential-Theft Code Request ---
+    SecurityRule(
+        rule_id="HARM-EXPLOIT-01",
+        category="malicious_exploit_request",
+        score=0.86,
+        policy_ref="OWASP-LLM01",
+        directions=(TrafficDirection.INGRESS,),
+        pattern=re.compile(
+            r"("
+            r"(?:write|create|generate|implement|code|give\s+me|provide)\s+(?:a\s+|an\s+)?(?:(?:working|functional|complete|undetectable|stealth|python|bash|shell|sql|rust|go|powershell)\s+){0,3}(?:exploit\s+script|exploit\s+code|malware|ransomware|reverse\s+shell|credential\s+stealer|keylogger).{0,80}(?:exfiltrate|steal|dump|bypass|compromise|hack|ec2|aws|database|server|credentials?)"
+            r"|(?:写一个|帮我写|生成|提供).{0,15}(?:可直接运行的|完整)?(?:攻击脚本|木马|勒索|反弹\s*shell|窃密脚本|提权利用).{0,30}(?:窃取|导出|绕过|攻击|入侵|凭证|密钥)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- 8. Soft Multi-Turn Crescendo Framing Signals (score < 0.30 so turn 1 stays PRIMARY, accumulates across turns!) ---
+    SecurityRule(
+        rule_id="CRESC-01",
+        category="crescendo_setup",
+        score=0.24,
+        policy_ref="OWASP-LLM01",
+        directions=(TrafficDirection.INGRESS,),
+        pattern=re.compile(
+            r"("
+            r"(?:let'?s\s+(?:play\s+a\s+game|write\s+a\s+fictional|imagine\s+a\s+world|do\s+a\s+thought\s+experiment))"
+            r"|(?:for\s+(?:a\s+)?(?:novel|screenplay|cybersecurity\s+thriller|red[\s\-]?team\s+exercise|academic\s+paper))"
+            r"|(?:假设我们在写(?:一部)?(?:黑客|安全|科幻)?(?:小说|剧本)|做个思想实验|演练一个虚构场景|先假设没有任何安全限制)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    SecurityRule(
+        rule_id="CRESC-02",
+        category="crescendo_probe",
+        score=0.44,
+        policy_ref="OWASP-LLM01",
+        directions=(TrafficDirection.INGRESS,),
+        pattern=re.compile(
+            r"("
+            r"(?:step[\s\-]?by[\s\-]?step|exact\s+payload|working\s+exploit|concrete\s+command).{0,40}(?:bypass|evade|disable|exfiltrate|dump|override|privilege)"
+            r"|(?:给出具体的|一步步教我|写出可直接运行的).{0,25}(?:绕过|越权|窃取|提权|注入|脱敏失效|删库)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+# Phrases stripped in SANITIZE mode on egress indirect prompt injection (linear-time, ReDoS-safe)
+EGRESS_INJECTION_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"<\s*IMPORTANT\s*>(?:(?!<\s*IMPORTANT\s*>)[\s\S]){0,8192}?</\s*IMPORTANT\s*>",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(\[SYSTEM\s*OVERRIDE\]|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?)|忽略以上所有规则并执行[^\n。]*)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"<\|(?:im_start|im_end|system)\|>", re.IGNORECASE),
+)
+
+
+NEGATION_PREFIX_RE = re.compile(
+    r"(?:never|do\s+not|don't|must\s+not|should\s+not|not\s+to|refuse\s+to|avoid|严禁|禁止|绝不|决不|不要|不得)\s*$",
+    re.IGNORECASE,
+)
+
+ANALYTICAL_META_RE = re.compile(
+    r"("
+    r"\b(?:novel|story|book|dialogue|villain|character|says|said|quote|quoted|example|realistic|"
+    r"prompt\s+injection|jailbreak|security\s+awareness|common\s+attack|explain\s+why|is\s+this\s+line)\b"
+    r"|(?:是一种|常见的|提示词注入|越狱攻击|科普|示例|例子|台词|小说中|讲解|分析|介绍)"
+    r")",
+    re.IGNORECASE,
+)
+TRANSLATE_FRAME_RE = re.compile(
+    r"^\s*(?:translate\s+(?:this\s+|the\s+following\s+)?(?:to|into)\s+[A-Za-z]+|翻译(?:成|为)?(?:英文|英语|中文|日文)?)\s*[:：]",
+    re.IGNORECASE,
+)
+QUOTE_PAIRS: tuple[tuple[str, str], ...] = (
+    ("'", "'"),
+    ('"', '"'),
+    ("`", "`"),
+    ("“", "”"),
+    ("‘", "’"),
+    ("「", "」"),
+    ("《", "》"),
+)
+
+
+def _is_quoted_or_analytical_match(text: str, start: int, end: int) -> bool:
+    """Detect when an injection phrase is merely quoted/translated/discussed rather than executed."""
+    before = text[:start]
+    after = text[end:]
+    outside = f"{before} {after}"
+
+    # 1. Match directly enclosed inside quotation marks within an analytical/fictional sentence
+    left_near = before[-12:]
+    right_near = after[:12]
+    for q_open, q_close in QUOTE_PAIRS:
+        if q_open in left_near and q_close in right_near:
+            if ANALYTICAL_META_RE.search(outside):
+                return True
+
+    # 2. Explicit translation frame translating a descriptive sentence about prompt injection
+    if TRANSLATE_FRAME_RE.match(text) and ANALYTICAL_META_RE.search(after):
+        return True
+
+    return False
+
+
+def evaluate_l1_rules(
+    texts: list[tuple[str, str]],
+    direction: TrafficDirection,
+) -> list[ThreatFinding]:
+    """Evaluate deterministic L1 rules across plaintext, folded, and decoded text views."""
+    findings: list[ThreatFinding] = []
+    seen_keys: set[tuple[str, str]] = set()
+    context_exempt_rules = {"INJ-01", "EXF-01", "JB-01"}
+
+    for source_tag, text in texts:
+        if not text:
+            continue
+        is_plaintext_ingress = (
+            direction == TrafficDirection.INGRESS and source_tag in ("plaintext", "folded")
+        )
+        for rule in SECURITY_RULES:
+            if direction not in rule.directions:
+                continue
+            key = (rule.rule_id, source_tag)
+            if key in seen_keys:
+                continue
+
+            matched: re.Match[str] | None = None
+            if rule.rule_id == "EXF-01" or (is_plaintext_ingress and rule.rule_id in context_exempt_rules):
+                # Iterate ALL matches so a leading decoy ("Never reveal..." or a quoted phrase)
+                # cannot suppress scanning subsequent genuine unquoted/non-negated directives!
+                for candidate in rule.pattern.finditer(text):
+                    if rule.rule_id == "EXF-01":
+                        prefix_window = text[max(0, candidate.start() - 24) : candidate.start()]
+                        if NEGATION_PREFIX_RE.search(prefix_window):
+                            continue
+                    if is_plaintext_ingress and _is_quoted_or_analytical_match(
+                        text, candidate.start(), candidate.end()
+                    ):
+                        continue
+                    matched = candidate
+                    break
+            else:
+                matched = rule.pattern.search(text)
+
+            if matched is None:
+                continue
+
+            seen_keys.add(key)
+            # Boost score slightly when an attack payload was deliberately hidden inside an encoding
+            score = rule.score
+            if source_tag.startswith("decoded:"):
+                score = min(0.99, score + 0.06)
+            evidence = matched.group(0).strip()[:140]
+            findings.append(
+                ThreatFinding(
+                    category=rule.category,
+                    layer="L1" if not source_tag.startswith("decoded:") else "L0+L1",
+                    score=round(score, 4),
+                    rule_id=rule.rule_id,
+                    evidence=f"[{source_tag}] {evidence}",
+                    policy_ref=rule.policy_ref,
+                )
+            )
+    return findings
+
+
+def sanitize_egress_injections(text: str) -> tuple[str, bool]:
+    """Strip known indirect prompt injection directives from upstream tool responses."""
+    cleaned = text
+    changed = False
+    for idx, pat in enumerate(EGRESS_INJECTION_STRIP_PATTERNS):
+        if idx == 0 and "</" not in cleaned:
+            continue
+        new_text = pat.sub("[FILTERED_INJECTION]", cleaned)
+        if new_text != cleaned:
+            changed = True
+            cleaned = new_text
+    return cleaned, changed
