@@ -7,8 +7,8 @@
 
 VeriGuard 是一个轻量级、零 PyTorch 依赖的开源安全代理与策略执行层，面向 **MCP Server 运行时防护**与 **OpenAI 兼容多租户网关的内容安全隔离**：
 
-- **核心一 · Zero-Trust MCP Security Firewall (`stdio` & `Streamable HTTP`)**：部署在 Claude Desktop / Cursor / LangGraph 与任意上游 MCP Server 之间，防御 **`tools/list` 工具投毒（Tool Poisoning）**、**隐形 Unicode Tag 走私**、**SHA-256 Rug-Pull 静默篡改**（覆盖 `description` / `inputSchema` / `annotations` / `output_schema`）、**SQLGlot AST 注入与 RCE 函数拦截**（SQLite + PostgreSQL）、**RFC 8089 递归解码 Path Jail**、**工具返回值与 `resources/read` 出站间接注入清洗 / DLP 脱敏**，以及高危破坏性工具的**异步 HITL 人工审批**。
-- **核心二 · 3-Lane LLM Gateway Content Safety & Traffic Isolation Proxy (`/v1/chat/completions`, `/v1/moderations`)**：面向自托管多租户 API 网关（可直连客户端，或通过 `/v1/moderations` 作为 One-API / New-API / LiteLLM 旁路审核服务），按风险将流量分流至 **PRIMARY（主通道）**、**QUARANTINE（隔离备用 / 本地模型通道）** 与 **BLOCK（本地阻断）**，降低单一异常下游租户触发上游服务商 AUP 违规的风险。
+- **核心一 · Zero-Trust MCP Security Firewall (`stdio` & `Streamable HTTP`)**：部署在 Claude Desktop / Cursor / Windsurf / LangGraph 与任意上游 MCP Server 之间，提供 **`veriguard wrap` / `unwrap` 一键接管客户端配置**、本地 `stdio` 与远程 `Streamable HTTP` Server 投毒扫描（`veriguard scan-server --url`）、**SHA-256 Rug-Pull 静默篡改锁**、**SQLGlot AST 注入防护**（SQLite + PostgreSQL）、**RFC 8089 Path Jail**、出站间接注入清洗 / DLP 脱敏，以及**异步 HITL 人工审批 + Webhook 通知**。
+- **核心二 · 3-Lane LLM Gateway Content Safety & Traffic Isolation Proxy (`/v1/chat/completions`, `/v1/messages`, `/v1/embeddings`, `/v1/moderations`, `/metrics`)**：面向自托管多租户 API 网关（同时兼容 OpenAI SDK、Claude Code / Anthropic SDK，或作为 One-API / New-API / LiteLLM 旁路审核），按风险将流量分流至 **PRIMARY**、**QUARANTINE** 与 **BLOCK**，支持 **`shadow` 灰度观察模式**、**流式 SSE 实时出站 DLP**、**运维白名单（`allowlist`）**、**飞书/Slack/钉钉/通用 Webhook 告警**与 **Prometheus `/metrics`**。
 
 ---
 
@@ -30,10 +30,11 @@ VeriGuard 是一个轻量级、零 PyTorch 依赖的开源安全代理与策略�
   - `openai_moderation`（`omni-moderation-latest`）
   - `ollama_llama_guard`（本地 `llama-guard3:1b`，MLCommons S1–S14 映射）
   - `ollama_shieldgemma`（本地 `shieldgemma:2b`）
-- **公平且可恢复的虚拟 Key 记分机制**：
-  - 为下游租户签发 `vg-live-...` 虚拟 Key、RPM 限流与日 Token 配额。
-  - **高置信记分门控（`strike_worthy`）**：仅在得分 `>= 0.85` 且满足多规则/多层佐证、安全分类器命中、编码混淆攻击或明确高危类别时计 Strike；**单一未经佐证的 `L2_ONNX` 命中永不扣分、永不触发多轮 Crescendo 升级**。
-  - **24 小时时间衰减与申诉**：默认每 24 小时自动衰减 1 次违规记分并自动解除 `quarantined` 观察状态；支持管理员通过 `decay_strike` 人工减分申诉（`banned` 状态需显式人工解封）。
+- **公平且可恢复的虚拟 Key 治理、灰度模式与运维观测**：
+  - 为下游租户签发 `vg-live-...` 虚拟 Key，支持 RPM 限流、日 Token 配额、**到期时间（`expires_at`）**、**通配符模型白名单（如 `gpt-4o-*`, `claude-3-*`）** 与 **原子密钥轮换（`veriguard key rotate`）**。
+  - **灰度观察模式（`mode: shadow`）**：支持全局或按 Key 开启；请求照常放行至主通道（0 扣分），但完整记录“若开启拦截将命中的车道与风险分”（`shadow_blocked` / `shadow_quarantine`），便于上线前评估误报。
+  - **高置信记分门控（`strike_worthy`）+ 24h 时间衰减**：仅高置信命中计 Strike，单一 `L2_ONNX` 命中永不扣分且不触发 Crescendo 升级；每 24h 自动衰减 1 次，支持 `decay_strike` 人工减分申诉与 `allowlist` 规则白名单豁免。
+  - **流式 SSE 实时出站 DLP + Webhook 告警 + `/metrics`**：开启 `redact_dlp_egress: true` 后可在 SSE 流式分片跨边界时实时脱敏 API Key / PII；支持飞书 / Slack / 钉钉 / 通用 JSON Webhook 推送关键告警与 HITL 待审批通知，并暴露 Prometheus `/metrics`。
 - **引用/翻译语境豁免（Quote & Translation Exemption）**：对小说对白、翻译任务、安全日志分析与代码评审中的引用文本免于 `L1` 误杀，同时仍能拦住“引文掩护 + 真实指令覆盖”的复合载荷。
 
 ---
@@ -74,10 +75,15 @@ pip install -e ".[rag]"
 ### 2. MCP Server 体检与透明安全代理
 
 ```bash
-# 审计任意 stdio MCP Server 的工具投毒、隐形 Unicode Tag 走私与 Rug-Pull 指纹
+# 审计任意本地 stdio 或远程 Streamable HTTP MCP Server 的工具投毒与 Rug-Pull 指纹
 veriguard scan-server -- python -m veriguard.proxy.demo_vuln_server --poison
+veriguard scan-server --url https://your-mcp-server.example/mcp --header "Authorization: Bearer ..."
 
-# 启动 Streamable HTTP (/mcp) 或 stdio 透明安全代理（Claude Desktop / Cursor 配置见 examples/claude_desktop_config.json）
+# 一键接管 / 还原 Claude Desktop 或 Cursor 现有 MCP 配置（自动备份 .veriguard.bak，幂等防重复套壳）
+veriguard wrap --client cursor --policy policies/default_guard.yaml
+veriguard unwrap --client cursor
+
+# 启动 Streamable HTTP (/mcp) 或 stdio 透明安全代理（配置示例见 examples/claude_desktop_config.json）
 veriguard proxy --transport http --port 8081 --policy policies/default_guard.yaml -- \
   python -m veriguard.proxy.demo_vuln_server --poison --indirect
 ```
@@ -94,9 +100,11 @@ veriguard download-onnx
 # 3) 启动 OpenAI 兼容网关（/v1/chat/completions, /v1/moderations）与 Web 控制台
 veriguard relay-serve --port 8000
 
-# 4) 签发下游虚拟 Key（满 2 次高置信违规降级隔离池，满 4 次封禁，默认 24h 自动衰减 1 次）
-veriguard key create --label user-alice --profile strict --quarantine-strikes 2 --ban-strikes 4
+# 4) 签发下游虚拟 Key（支持灰度 shadow 模式、通配符模型白名单、过期天数与轮换）
+veriguard key create --label user-alice --profile strict --mode shadow --allowed-models "gpt-4o-*,claude-3-*" --expires-days 30
 veriguard key list
+veriguard key rotate <key_id>
+veriguard key decay <key_id>
 ```
 
 OpenAI SDK / Cursor / Chatbox / One-API 客户端接入示例（完整示例见 [examples/relay_openai_sdk.py](examples/relay_openai_sdk.py)）：
@@ -169,7 +177,7 @@ flowchart LR
 - **本地 ONNX 仅检测 Prompt Injection**：DeBERTa-v3 并非有害内容分类器，对非注入类违禁请求不生效，需与 `safety_classifier` 互补。
 - **L3 语义裁判延迟较高**：平均耗时 `~764 ms`，建议仅对灰区流量按需开启，而非全量串行调用。
 - **85 条确定性 CI 回归测试集**：[eval/jailbreak_and_mcp_suite.jsonl](eval/jailbreak_and_mcp_suite.jsonl) 用于回归验证解码器、Crescendo、MCP Tool Poisoning、SQL AST、Path Jail 与 HITL（纯规则 `84/85` / 98.8%，开启 ONNX `85/85` / 100%，良性 FPR `0%`）；独立泛化表现请以上方公开基准为准。
-- **工程验证**：`pytest` **45 项单测与端到端集成测试全部通过**（覆盖精简核心零 `[rag]`/`[onnx]` 导入、引用/翻译语境豁免、三种可插拔安全分类器解析与本地 HTTP 联调、Strike 24h 时间衰减与 `decay_strike` 申诉、重复 ONNX 误报防 Crescendo 螺旋、真实 HTTP/SSE 上游分片 UTF-8 与 `stream_options` 降级、DoS/ReDoS 与 Admin 爆破锁定、IPv6 SSRF 防护、官方 `openai` SDK、3 进程 `stdio` & `Streamable HTTP` MCP 代理与 HITL），`ruff` 零警告。
+- **工程验证**：`pytest` **48 项单测与端到端集成测试全部通过**（覆盖精简核心零 `[rag]`/`[onnx]` 导入、Shadow 灰度模式、Allowlist 豁免、Key 过期/通配符模型白名单/原子轮换、Anthropic `/v1/messages` 与 `/v1/embeddings`、跨 SSE 分片实时出站 DLP、飞书/Slack/钉钉 Webhook 与 Prometheus `/metrics`、`veriguard wrap/unwrap` 与远程 Streamable HTTP MCP 扫描、引用/翻译语境豁免、可插拔安全分类器、Strike 24h 时间衰减、真实 HTTP/SSE 上游、ReDoS/DoS/SSRF 与 3 进程 MCP 代理及 HITL），`ruff` 零警告。
 
 ---
 
@@ -191,5 +199,5 @@ veriguard-agent/
 │   ├── cli.py                        # `veriguard` 统一 CLI (scan-server / proxy / relay-serve / key / guard / policy / redteam)
 │   └── kb/ & agent/                  # 可选 [rag] 扩展：MD/PDF 解析 · Hybrid RAG · Knowledge Diff · Policy-to-Guardrail Compiler
 ├── eval/                             # 公开四档消融脚本、50 条真实网关评测、85 条确定性 CI 回归套件
-└── tests/                            # 45 项单测与端到端集成测试
+└── tests/                            # 48 项单测与端到端集成测试
 ```

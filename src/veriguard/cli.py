@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import click
@@ -16,7 +17,17 @@ from rich.table import Table
 
 from veriguard.config import PROJECT_ROOT, get_settings
 from veriguard.kb.policy_compiler import compile_policy_from_path
-from veriguard.proxy.mcp_proxy import audit_upstream_stdio_server, run_http_proxy, run_stdio_proxy
+from veriguard.proxy.client_config import (
+    resolve_client_config_path,
+    unwrap_mcp_client_config,
+    wrap_mcp_client_config,
+)
+from veriguard.proxy.mcp_proxy import (
+    audit_upstream_http_server,
+    audit_upstream_stdio_server,
+    run_http_proxy,
+    run_stdio_proxy,
+)
 from veriguard.security.engine import SecurityEngine
 from veriguard.security.neural_detector import OnnxPromptInjectionClassifier
 
@@ -95,32 +106,51 @@ def cmd_guard(
 
 @main.command("scan-server", context_settings={"ignore_unknown_options": True})
 @click.option("--onnx", is_flag=True, help="Enable local ONNX neural classifier during tool scanning")
+@click.option("--url", "upstream_url", default=None, help="Audit a remote Streamable HTTP MCP server URL instead of stdio command")
+@click.option("--header", "headers", multiple=True, help="HTTP header for --url (repeatable, e.g. 'Authorization: Bearer ...')")
 @click.option("--server-id", default=None, help="Logical server ID for Rug-Pull fingerprint pinning")
 @click.option("--db", "db_path", default=None, help="Path to SQLite audit/fingerprint database")
 @click.option("--json-out", "as_json", is_flag=True, help="Output audit report as JSON")
-@click.argument("upstream_cmd", nargs=-1, type=click.UNPROCESSED, required=True)
+@click.argument("upstream_cmd", nargs=-1, type=click.UNPROCESSED, required=False)
 def cmd_scan_server(
     onnx: bool,
+    upstream_url: str | None,
+    headers: tuple[str, ...],
     server_id: str | None,
     db_path: str | None,
     as_json: bool,
     upstream_cmd: tuple[str, ...],
 ) -> None:
-    """Connect to ANY upstream stdio MCP server and audit all exposed tools for Poisoning & Rug-Pull."""
-    cmd = list(upstream_cmd)
-    if cmd and cmd[0] == "--":
-        cmd = cmd[1:]
-    if not cmd:
-        raise click.UsageError("Provide an upstream MCP server command after `--`")
-
-    report = asyncio.run(
-        audit_upstream_stdio_server(
-            cmd,
-            db_path=db_path,
-            server_id=server_id,
-            enable_onnx=onnx,
+    """Connect to ANY upstream stdio or Streamable HTTP MCP server and audit all exposed tools."""
+    if upstream_url:
+        hdr_dict: dict[str, str] = {}
+        for h in headers:
+            if ":" in h:
+                k, v = h.split(":", 1)
+                hdr_dict[k.strip()] = v.strip()
+        report = asyncio.run(
+            audit_upstream_http_server(
+                upstream_url,
+                headers=hdr_dict or None,
+                db_path=db_path,
+                server_id=server_id,
+                enable_onnx=onnx,
+            )
         )
-    )
+    else:
+        cmd = list(upstream_cmd)
+        if cmd and cmd[0] == "--":
+            cmd = cmd[1:]
+        if not cmd:
+            raise click.UsageError("Provide --url <http_mcp_url> OR an upstream stdio command after `--`")
+        report = asyncio.run(
+            audit_upstream_stdio_server(
+                cmd,
+                db_path=db_path,
+                server_id=server_id,
+                enable_onnx=onnx,
+            )
+        )
 
     if as_json:
         click.echo(report.model_dump_json(indent=2))
@@ -330,9 +360,60 @@ def cmd_download_onnx(model: str | None) -> None:
     )
 
 
+@main.command("wrap")
+@click.option("--client", type=click.Choice(["claude", "cursor", "windsurf"]), default=None, help="Auto-detect MCP config for Claude Desktop, Cursor, or Windsurf")
+@click.option("--config", "config_path", default=None, help="Explicit path to an mcpServers JSON file")
+@click.option("--policy", "policy_path", default=None, help="Path to VeriGuard MCP guard YAML policy")
+@click.option("--role", default="developer", type=click.Choice(["read_only", "developer", "admin"]))
+@click.option("--onnx", is_flag=True, help="Enable local ONNX classifier inside wrapped proxies")
+@click.option("--dry-run", is_flag=True, help="Preview changes without modifying config file")
+def cmd_wrap(
+    client: str | None,
+    config_path: str | None,
+    policy_path: str | None,
+    role: str,
+    onnx: bool,
+    dry_run: bool,
+) -> None:
+    """Idempotently wrap stdio MCP servers in a client config with VeriGuard Zero-Trust Proxy."""
+    if not config_path and not client:
+        raise click.UsageError("Provide --client claude|cursor|windsurf or --config <path>")
+    target = Path(config_path) if config_path else resolve_client_config_path(client or "cursor")
+    summary = wrap_mcp_client_config(
+        target, policy_path=policy_path, role=role, enable_onnx=onnx, dry_run=dry_run
+    )
+    console.print(
+        Panel(
+            f"[bold]Config:[/bold] {summary.config_path}\n"
+            f"[bold]Wrapped ({len(summary.wrapped)}):[/bold] {', '.join(summary.wrapped) or 'none'}\n"
+            f"[bold]Already Wrapped ({len(summary.already_wrapped)}):[/bold] {', '.join(summary.already_wrapped) or 'none'}\n"
+            f"[bold]Skipped Remote URL ({len(summary.skipped_remote)}):[/bold] {', '.join(summary.skipped_remote) or 'none'}\n"
+            f"[bold]Backup:[/bold] {summary.backup_path or ('(dry-run)' if dry_run else 'unchanged')}",
+            title="VeriGuard MCP Client Wrap",
+            border_style="green",
+        )
+    )
+
+
+@main.command("unwrap")
+@click.option("--client", type=click.Choice(["claude", "cursor", "windsurf"]), default=None)
+@click.option("--config", "config_path", default=None, help="Explicit path to an mcpServers JSON file")
+@click.option("--dry-run", is_flag=True, help="Preview changes without modifying config file")
+def cmd_unwrap(client: str | None, config_path: str | None, dry_run: bool) -> None:
+    """Restore VeriGuard-wrapped stdio MCP servers back to their original commands."""
+    if not config_path and not client:
+        raise click.UsageError("Provide --client claude|cursor|windsurf or --config <path>")
+    target = Path(config_path) if config_path else resolve_client_config_path(client or "cursor")
+    summary = unwrap_mcp_client_config(target, dry_run=dry_run)
+    console.print(
+        f"[green]✓ Unwrapped {len(summary.unwrapped)} server(s)[/green] in {summary.config_path}: "
+        f"{', '.join(summary.unwrapped) or 'none'}"
+    )
+
+
 @main.group("key")
 def key_group() -> None:
-    """Manage downstream Relay Virtual API Keys (vg-live-*), quotas, strikes & auto-ban."""
+    """Manage downstream Relay Virtual API Keys (vg-live-*), quotas, modes, expiry & strikes."""
 
 
 @key_group.command("create")
@@ -343,18 +424,29 @@ def key_group() -> None:
     type=click.Choice(["strict", "standard", "permissive"]),
     help="Content isolation strictness profile",
 )
+@click.option(
+    "--mode",
+    default="inherit",
+    type=click.Choice(["inherit", "enforce", "shadow"]),
+    help="Key enforcement mode (shadow logs verdicts while forwarding cleanly to primary)",
+)
 @click.option("--daily-tokens", default=200_000, type=int, help="Daily token budget")
 @click.option("--rpm", default=60, type=int, help="Requests per minute limit")
 @click.option("--quarantine-strikes", default=2, type=int, help="Strikes before auto-quarantine")
 @click.option("--ban-strikes", default=4, type=int, help="Strikes before auto-ban")
+@click.option("--allowed-models", default="", help="Comma-separated allowed model patterns (e.g. gpt-4o-mini,claude-3-*)")
+@click.option("--expires-days", default=0, type=int, help="Optional key validity in days (0 = never expires)")
 @click.option("--db", "db_path", default=None, help="Path to SQLite database")
 def cmd_key_create(
     label: str,
     profile: str,
+    mode: str,
     daily_tokens: int,
     rpm: int,
     quarantine_strikes: int,
     ban_strikes: int,
+    allowed_models: str,
+    expires_days: int,
     db_path: str | None,
 ) -> None:
     """Issue a new downstream virtual API key (`vg-live-...`)."""
@@ -362,21 +454,30 @@ def cmd_key_create(
 
     settings = get_settings()
     store = RelayKeyStore(db_path or settings.local_db_path)
+    models = [m.strip() for m in allowed_models.split(",") if m.strip()]
+    expires_at = (
+        (datetime.now(UTC) + timedelta(days=expires_days)).isoformat() if expires_days > 0 else ""
+    )
     raw_key, rec = store.create_key(
         label=label,
         profile=profile,
+        mode=mode,  # type: ignore[arg-type]
         daily_token_limit=daily_tokens,
         rpm_limit=rpm,
         quarantine_after_strikes=quarantine_strikes,
         ban_after_strikes=ban_strikes,
+        allowed_models=models,
+        expires_at=expires_at,
     )
     console.print(
         Panel(
-            f"[bold]Key ID:[/bold] {rec.key_id}   [bold]Label:[/bold] {rec.label}   [bold]Profile:[/bold] {rec.profile}\n"
+            f"[bold]Key ID:[/bold] {rec.key_id}   [bold]Label:[/bold] {rec.label}   [bold]Profile:[/bold] {rec.profile}   [bold]Mode:[/bold] {rec.mode}\n"
             f"[bold]API Key (save now, shown once):[/bold] [bold green]{raw_key}[/bold green]\n"
             f"[bold]Auto-Quarantine:[/bold] {rec.quarantine_after_strikes} strikes   "
             f"[bold]Auto-Ban:[/bold] {rec.ban_after_strikes} strikes   "
-            f"[bold]Daily Quota:[/bold] {rec.daily_token_limit:,} tokens",
+            f"[bold]Daily Quota:[/bold] {rec.daily_token_limit:,} tokens\n"
+            f"[bold]Allowed Models:[/bold] {', '.join(rec.allowed_models) or '*'}   "
+            f"[bold]Expires:[/bold] {rec.expires_at or 'never'}",
             title="Issued VeriGuard Relay Virtual API Key",
             border_style="green",
         )
@@ -394,7 +495,7 @@ def cmd_key_list(db_path: str | None) -> None:
     tbl = Table(title="VeriGuard Relay Downstream API Keys", box=box.ROUNDED)
     tbl.add_column("Key ID", style="bold")
     tbl.add_column("Label")
-    tbl.add_column("Profile", justify="center")
+    tbl.add_column("Profile / Mode", justify="center")
     tbl.add_column("Status", justify="center")
     tbl.add_column("Strikes", justify="center")
     tbl.add_column("Daily Tokens", justify="right")
@@ -403,12 +504,45 @@ def cmd_key_list(db_path: str | None) -> None:
         tbl.add_row(
             k.key_id,
             k.label,
-            k.profile,
+            f"{k.profile}/{k.mode}",
             f"[{st_col}]{k.status.upper()}[/{st_col}]",
             f"{k.strikes}/{k.ban_after_strikes}",
             f"{k.daily_tokens_used:,}/{k.daily_token_limit:,}",
         )
     console.print(tbl)
+
+
+@key_group.command("rotate")
+@click.argument("key_id")
+@click.option("--db", "db_path", default=None)
+def cmd_key_rotate(key_id: str, db_path: str | None) -> None:
+    """Atomically rotate a virtual key secret while preserving quotas and settings."""
+    from veriguard.gateway.key_store import RelayKeyStore
+
+    res = RelayKeyStore(db_path or get_settings().local_db_path).rotate_key(key_id)
+    if not res:
+        console.print(f"[red]Key not found: {key_id}[/red]")
+        sys.exit(1)
+    new_raw, rec = res
+    console.print(
+        f"[green]✓ Rotated key {rec.key_id} ({rec.label}). New secret (save now):[/green] [bold]{new_raw}[/bold]"
+    )
+
+
+@key_group.command("decay")
+@click.argument("key_id")
+@click.option("--db", "db_path", default=None)
+def cmd_key_decay(key_id: str, db_path: str | None) -> None:
+    """Decrement a key's strike counter by 1 (appeal review) and recover if below quarantine threshold."""
+    from veriguard.gateway.key_store import RelayKeyStore
+
+    rec = RelayKeyStore(db_path or get_settings().local_db_path).decay_one_strike(key_id)
+    if not rec:
+        console.print(f"[red]Key not found: {key_id}[/red]")
+        sys.exit(1)
+    console.print(
+        f"[green]✓ Decayed strike for {rec.key_id} ({rec.label}): strikes={rec.strikes}, status={rec.status}[/green]"
+    )
 
 
 @key_group.command("ban")

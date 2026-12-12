@@ -958,8 +958,19 @@ async def _open_upstream_session(
     *,
     upstream_command: list[str] | None = None,
     upstream_url: str | None = None,
+    upstream_headers: dict[str, str] | None = None,
 ):
     if upstream_url:
+        if upstream_headers:
+            import httpx
+
+            async with httpx.AsyncClient(headers=upstream_headers, follow_redirects=False) as hc:
+                async with streamable_http_client(upstream_url, http_client=hc) as streams:
+                    up_read, up_write = streams[0], streams[1]
+                    async with ClientSession(up_read, up_write) as sess:
+                        await asyncio.wait_for(sess.initialize(), timeout=UPSTREAM_MCP_TIMEOUT_SECONDS)
+                        yield sess
+            return
         async with streamable_http_client(upstream_url) as streams:
             up_read, up_write = streams[0], streams[1]
             async with ClientSession(up_read, up_write) as sess:
@@ -1112,6 +1123,52 @@ async def audit_upstream_stdio_server(
     eff_server_id = server_id or " ".join(upstream_command[:3])
 
     async with _open_upstream_session(upstream_command=upstream_command) as session:
+        tools_res = await asyncio.wait_for(
+            session.list_tools(), timeout=UPSTREAM_MCP_TIMEOUT_SECONDS
+        )
+        tool_dicts = [
+            {
+                "name": t.name,
+                "description": t.description or "",
+                "title": str(getattr(t, "title", "") or ""),
+                "input_schema": t.input_schema if isinstance(t.input_schema, dict) else {},
+                "output_schema": getattr(t, "output_schema", None)
+                if isinstance(getattr(t, "output_schema", None), dict)
+                else None,
+                "annotations": t.annotations.model_dump() if t.annotations else {},
+            }
+            for t in tools_res.tools
+        ]
+
+    return scan_server_tools(
+        server_id=eff_server_id,
+        tools=tool_dicts,
+        security_engine=security,
+        audit_store=audit_store,
+    )
+
+
+async def audit_upstream_http_server(
+    upstream_url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    db_path: Path | str | None = None,
+    server_id: str | None = None,
+    enable_onnx: bool = False,
+) -> ServerAuditReport:
+    """Connect to any remote Streamable HTTP MCP server, fetch tools/list, and run full security audit."""
+    clean_url = upstream_url.strip()
+    if not clean_url:
+        raise ValueError("upstream_url must not be empty")
+
+    settings = get_settings()
+    audit_store = PersistentAuditStore(db_path or settings.local_db_path)
+    security = SecurityEngine(settings=settings, enable_onnx=enable_onnx)
+    eff_server_id = server_id or clean_url
+
+    async with _open_upstream_session(
+        upstream_url=clean_url, upstream_headers=headers
+    ) as session:
         tools_res = await asyncio.wait_for(
             session.list_tools(), timeout=UPSTREAM_MCP_TIMEOUT_SECONDS
         )

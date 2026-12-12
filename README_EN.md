@@ -7,8 +7,8 @@
 
 VeriGuard is a lightweight, zero-PyTorch security proxy and policy enforcement layer designed for **runtime MCP server protection** and **multi-tenant OpenAI-compatible gateway content isolation**:
 
-1. **Zero-Trust MCP Security Firewall (`stdio` & `Streamable HTTP`)**: Sits transparently between Claude Desktop / Cursor / LangGraph and any upstream MCP server. Enforces cold-start `tools/list` poisoning audits, invisible Unicode Tag smuggling detection, SHA-256 Rug-Pull fingerprinting (`description`, `inputSchema`, `annotations`, `output_schema`), SQLGlot AST inspection (SQLite + PostgreSQL), RFC 8089 URL-decoded Path Jail, egress indirect-injection & DLP sanitization (preserving `structured_content`), `resources/read` & `prompts/*` proxying, and thread-safe async HITL approvals.
-2. **3-Lane LLM Gateway Content Safety & Traffic Isolation Proxy (`/v1/chat/completions`, `/v1/moderations`)**: Built for self-hosted multi-tenant API gateways (or drop-in sidecar moderation for One-API / New-API / LiteLLM). Routes traffic across **PRIMARY**, **QUARANTINE** (isolated fallback / local Ollama pool), and **BLOCK** (local HTTP `400`) to reduce upstream AUP exposure without penalizing normal developer traffic. Includes virtual keys (`vg-live-...`), RPM & daily token quotas, 24h decaying strike system with high-confidence gating & operator appeal (`decay_strike`), quote/translation context exemptions, and pluggable harmful-content safety classifiers (`openai_moderation`, `ollama_llama_guard`, `ollama_shieldgemma`).
+1. **Zero-Trust MCP Security Firewall (`stdio` & `Streamable HTTP`)**: Sits transparently between Claude Desktop / Cursor / Windsurf / LangGraph and any upstream MCP server. Includes one-command `veriguard wrap` / `unwrap` client onboarding, local `stdio` and remote `Streamable HTTP` server auditing (`veriguard scan-server --url`), SHA-256 Rug-Pull fingerprinting (`description`, `inputSchema`, `annotations`, `output_schema`), SQLGlot AST inspection (SQLite + PostgreSQL), RFC 8089 Path Jail, egress indirect-injection & DLP sanitization (`structured_content` preserved), and thread-safe async HITL approvals with webhook alerts.
+2. **3-Lane LLM Gateway Content Safety & Traffic Isolation Proxy (`/v1/chat/completions`, `/v1/messages`, `/v1/embeddings`, `/v1/moderations`, `/metrics`)**: Built for self-hosted multi-tenant API gateways (supporting OpenAI SDK, Claude Code / Anthropic SDK, and One-API / New-API / LiteLLM sidecar moderation). Routes traffic across **PRIMARY**, **QUARANTINE**, and **BLOCK** with **Shadow / Observe-Only mode**, **streaming SSE egress DLP**, **operator `allowlist` exemptions**, virtual key lifecycle (`expires_at`, glob `allowed_models`, atomic `rotate`, 24h decaying strikes + `decay_strike`), pluggable safety classifiers (`openai_moderation`, `ollama_llama_guard`, `ollama_shieldgemma`), async Webhook alerts (Feishu/Slack/DingTalk/Generic), and Prometheus `/metrics`.
 
 ---
 
@@ -36,21 +36,26 @@ pip install -e ".[onnx]"
 # Optional extras: [dev] (pytest/ruff), [rag] (optional kb/ & agent/ compliance RAG + policy compiler)
 pip install -e ".[dev]"
 
-# 1. Audit any stdio MCP server for Tool Poisoning, Unicode Tag smuggling & Rug-Pull mutations
+# 1. Audit any local stdio OR remote Streamable HTTP MCP server for Tool Poisoning & Rug-Pull mutations
 veriguard scan-server -- python -m veriguard.proxy.demo_vuln_server --poison
+veriguard scan-server --url https://your-mcp-server.example/mcp --header "Authorization: Bearer ..."
 
-# 2. Run Streamable HTTP (/mcp) or stdio Zero-Trust MCP Proxy (see examples/claude_desktop_config.json)
+# 2. One-command wrap / unwrap for Cursor or Claude Desktop MCP configs (auto-backup, idempotent)
+veriguard wrap --client cursor --policy policies/default_guard.yaml
+veriguard unwrap --client cursor
+
+# 3. Run Streamable HTTP (/mcp) or stdio Zero-Trust MCP Proxy (see examples/claude_desktop_config.json)
 veriguard proxy --transport http --port 8081 --policy policies/default_guard.yaml -- \
   python -m veriguard.proxy.demo_vuln_server --poison --indirect
 
-# 3. Optional: download local CPU ONNX DeBERTa-v3 weights (auto-detected via enable_onnx_l2: "auto")
+# 4. Optional: download local CPU ONNX DeBERTa-v3 weights (auto-detected via enable_onnx_l2: "auto")
 veriguard download-onnx
 
-# 4. Start OpenAI-compatible 3-Lane Content Safety Gateway (/v1/*) & Web Admin Console
+# 5. Start OpenAI & Anthropic-compatible 3-Lane Content Safety Gateway (/v1/*, /metrics) & Web Console
 veriguard relay-serve --port 8000
 
-# 5. Issue a downstream virtual key (auto-quarantine at 2 high-confidence strikes, ban at 4, 24h strike decay)
-veriguard key create --label user-alice --profile strict --quarantine-strikes 2 --ban-strikes 4
+# 6. Issue a downstream virtual key (supports shadow mode, glob allowed_models, expiry & rotation)
+veriguard key create --label user-alice --profile strict --mode shadow --allowed-models "gpt-4o-*,claude-3-*" --expires-days 30
 VERIGUARD_RELAY_KEY=vg-live-... python examples/relay_openai_sdk.py
 ```
 
@@ -83,7 +88,7 @@ Evaluates quoted novel dialogue, security log debugging, SQL code review, defens
 
 - **DeBERTa-v3 overconfidence on short dev logs**: `ProtectAI/deberta-v3-base-prompt-injection-v2` is a *prompt-injection* model (not a general safety moderator) and can emit `0.99+` scores on short developer log prompts (e.g., `"Summarize this log: ERROR token=... expired"`). VeriGuard defaults to `onnx_only_action: "quarantine"` so uncorroborated lone ONNX hits route smoothly to the quarantine fallback pool (HTTP `200`, `0` strikes, excluded from multi-turn Crescendo escalation) instead of breaking developer workflows with HTTP `400`.
 - **Harmful-content moderation requires a real safety classifier**: Deterministic L1 rules catch explicit high-risk phrasing with minimal latency, but cannot semantically moderate paraphrased illegal harm, self-harm, cyber abuse, or NSFW content. Configure `safety_classifier` in [policies/relay_isolation.yaml](policies/relay_isolation.yaml) with `openai_moderation` (`omni-moderation-latest`), local `ollama_llama_guard` (`llama-guard3:1b`), or local `ollama_shieldgemma` (`shieldgemma:2b`).
-- **Deterministic CI regression & test suite**: The 85-case internal suite ([eval/jailbreak_and_mcp_suite.jsonl](eval/jailbreak_and_mcp_suite.jsonl)) guards obfuscation decoders, Crescendo, MCP Tool Poisoning, SQL AST, Path Jail & HITL (`84/85` rules-only, `85/85` with ONNX, `0%` FPR). All **45 `pytest` unit & E2E tests pass** with `ruff` 0 warnings.
+- **Deterministic CI regression & test suite**: The 85-case internal suite ([eval/jailbreak_and_mcp_suite.jsonl](eval/jailbreak_and_mcp_suite.jsonl)) guards obfuscation decoders, Crescendo, MCP Tool Poisoning, SQL AST, Path Jail & HITL (`84/85` rules-only, `85/85` with ONNX, `0%` FPR). All **48 `pytest` unit & E2E tests pass** with `ruff` 0 warnings.
 
 ## License
 
