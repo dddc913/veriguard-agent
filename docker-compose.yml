@@ -1,0 +1,45 @@
+# VeriGuard v3.1 — Out-of-the-Box Docker Compose (AI Relay Content Isolation Proxy + Optional Local Ollama Quarantine Pool)
+# Works on a fresh clone with ZERO .env file required!
+#   docker compose up -d                    # Start VeriGuard Relay Proxy & Admin Console on 127.0.0.1:8000
+#   docker compose --profile ollama up -d   # Also start local Ollama & wire Quarantine Pool automatically
+
+services:
+  veriguard:
+    container_name: veriguard-gateway
+    build: .
+    environment:
+      # Leave unset to auto-generate a secure ephemeral random token on boot (logged to stderr),
+      # or pass your own strong secret via `VERIGUARD_ADMIN_TOKEN=... docker compose up -d`.
+      VERIGUARD_ADMIN_TOKEN: ${VERIGUARD_ADMIN_TOKEN:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-offline_mock}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.siliconflow.cn/v1}
+      ENABLE_ONNX_GUARD: ${ENABLE_ONNX_GUARD:-false}
+      # Quarantine pool env overrides (set QUARANTINE_PROVIDER=openai_compatible when using `--profile ollama`)
+      QUARANTINE_PROVIDER: ${QUARANTINE_PROVIDER:-mock_sandbox}
+      QUARANTINE_BASE_URL: ${QUARANTINE_BASE_URL:-http://ollama-quarantine:11434/v1}
+      QUARANTINE_DEFAULT_MODEL: ${QUARANTINE_DEFAULT_MODEL:-qwen2.5:7b}
+      VERIGUARD_HOME: /app
+      LOCAL_DB_PATH: /app/storage/veriguard.db
+      GUARD_POLICY_PATH: /app/policies/default_guard.yaml
+      RELAY_POLICY_PATH: /app/policies/relay_isolation.yaml
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./policies:/app/policies:ro
+      - veriguard_storage:/app/storage
+    restart: unless-stopped
+
+  ollama-quarantine:
+    container_name: veriguard-ollama-quarantine
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  veriguard_storage:
+  ollama_models:

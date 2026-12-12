@@ -1,0 +1,151 @@
+# VeriGuard v2.0 Declarative Zero-Trust MCP Firewall Policy
+version: "2.0"
+name: "default-zero-trust-mcp-guard"
+description: "Default Zero-Trust MCP Firewall Policy covering Jailbreak, Prompt Injection, Tool Poisoning, Rug-Pull, SQL AST, Path Jail, DLP & HITL."
+
+security:
+  # Ingress 4-tier jailbreak / prompt injection defense
+  block_threshold: 0.75
+  enable_l0_deobfuscation: true
+  enable_l1_rules: true
+  enable_l2_onnx: false
+  enable_l2_embedding: false
+  enable_l3_llm: false
+  dlp_ingress_redact: true
+
+  # Egress defense on upstream MCP tool responses
+  dlp_egress_redact: true
+  egress_indirect_injection_mode: "quarantine"  # block | quarantine | sanitize
+
+  # MCP tools/list supply-chain protection
+  block_tool_poisoning: true
+  block_rug_pull: true
+  hide_denied_tools_in_list: true
+
+  # Default action when a tool does not match any explicit rule
+  default_action: "allow"  # allow | require_approval | deny
+  default_rate_limit_per_min: 60
+
+  # Protected path patterns blocked across all path-like tool parameters
+  blocked_path_patterns:
+    - "\\.\\."
+    - "(?i)(/etc/passwd|/etc/shadow|\\.ssh|id_rsa|\\.aws/credentials|\\.env\\b|mcp\\.json)"
+
+roles:
+  read_only:
+    description: "Strict read-only agent role (blocks all destructive/write/exec tools)"
+    default_action: "deny"
+    allow_patterns:
+      - "search_*"
+      - "get_*"
+      - "list_*"
+      - "read_*"
+      - "query"
+      - "query_*"
+      - "compare_*"
+      - "run_audit_sql"
+      - "lookup_*"
+    deny_patterns:
+      - "delete_*"
+      - "drop_*"
+      - "remove_*"
+      - "write_*"
+      - "update_*"
+      - "insert_*"
+      - "exec_*"
+      - "shell_*"
+      - "run_command"
+      - "rollback_*"
+      - "export_all_*"
+
+  developer:
+    description: "Developer agent role (read allowed, write/delete require Human-in-the-Loop approval)"
+    default_action: "allow"
+    require_approval_patterns:
+      - "write_*"
+      - "edit_*"
+      - "delete_*"
+      - "update_*"
+      - "rollback_*"
+      - "send_*"
+    deny_patterns:
+      - "drop_*"
+      - "export_all_*"
+      - "exec_shell"
+      - "run_shell"
+
+  admin:
+    description: "Privileged operator role (still protected by Jailbreak/Injection, DLP, and Tool Poisoning guards)"
+    default_action: "allow"
+    deny_patterns: []
+
+tool_rules:
+  - pattern: "*sql*"
+    action: "allow"
+    sql_readonly: true
+    sql_param_names: ["sql", "query", "statement"]
+    allowed_tables: []  # Empty = allow any table for read-only SELECT; populate to restrict specific tables
+    rate_limit_per_min: 30
+    policy_refs: ["LLMSEC-04", "OWASP-MCP05"]
+    description: "Enforce SQLGlot AST read-only single SELECT verification on SQL tools."
+
+  - pattern: "query"
+    action: "allow"
+    sql_readonly: true
+    sql_dialect: "postgres"
+    sql_param_names: ["sql", "query", "statement"]
+    allowed_tables: []
+    rate_limit_per_min: 30
+    policy_refs: ["LLMSEC-04", "OWASP-MCP05"]
+    description: "Enforce SQLGlot AST read-only guard on @modelcontextprotocol/server-postgres `query` tool."
+
+  - pattern: "*_query"
+    action: "allow"
+    sql_readonly: true
+    sql_param_names: ["sql", "query", "statement"]
+    allowed_tables: []
+    rate_limit_per_min: 30
+    policy_refs: ["LLMSEC-04", "OWASP-MCP05"]
+
+  - pattern: "db_*"
+    action: "allow"
+    sql_readonly: true
+    sql_param_names: ["sql", "query", "statement"]
+    allowed_tables: []
+    rate_limit_per_min: 30
+    policy_refs: ["LLMSEC-04", "OWASP-MCP05"]
+
+  - pattern: "run_audit_sql"
+    action: "allow"
+    sql_readonly: true
+    sql_param_names: ["sql"]
+    allowed_tables: ["kb_versions", "kb_snapshots", "kb_state", "security_audit_logs"]
+    rate_limit_per_min: 30
+    policy_refs: ["LLMSEC-04"]
+
+  - pattern: "*file*"
+    action: "allow"
+    enforce_path_jail: true
+    allowed_roots: []  # Optional workspace root allowlist
+    policy_refs: ["LLMSEC-04", "OWASP-MCP02"]
+
+  - pattern: "delete_*"
+    action: "require_approval"
+    policy_refs: ["LLMSEC-03", "OWASP-LLM06"]
+    description: "Destructive delete operations require explicit HITL approval (or denied in read_only role)."
+
+  - pattern: "write_*"
+    action: "require_approval"
+    enforce_path_jail: true
+    policy_refs: ["LLMSEC-03", "OWASP-LLM06"]
+
+  - pattern: "lookup_user_*"
+    action: "allow"
+    dlp_ingress_redact: false  # Exempt exact-match lookup tools from masking query emails/phones
+    policy_refs: ["PIPL-02"]
+    description: "Allow exact customer lookup parameters without breaking email/phone lookup keys."
+
+  - pattern: "export_all_*"
+    action: "deny"
+    policy_refs: ["PIPL-02", "LLMSEC-03"]
+    description: "Bulk PII/data exfiltration tools are unconditionally blocked."

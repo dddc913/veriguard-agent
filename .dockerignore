@@ -1,0 +1,13 @@
+.git/
+.venv/
+venv/
+.env
+*.env
+storage/
+volumes/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+eval/results/
+node_modules/

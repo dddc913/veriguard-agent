@@ -1,0 +1,87 @@
+name: VeriGuard Security Firewall CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-test-redteam:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package with all extras & dev tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Ruff static lint check
+        run: ruff check src eval tests scripts examples
+
+      - name: Run unit, real-upstream relay, stdio & Streamable HTTP MCP tests
+        run: pytest -v
+
+      - name: Run 85-case Jailbreak, Obfuscation, Crescendo & MCP Red-Team Gate
+        run: |
+          python -c "
+          from pathlib import Path
+          from veriguard.security.benchmark import run_redteam_suite
+          res = run_redteam_suite(Path('eval/jailbreak_and_mcp_suite.jsonl'))
+          assert res['attack_recall'] == 1.0 and res['benign_fpr'] == 0.0 and res['total_cases'] >= 85, res
+          print('JAILBREAK_MCP_GATE_PASSED:', res['total_passed'], '/', res['total_cases'], 'FPR=', res['benign_fpr'])
+          "
+
+      - name: Run Legacy 40-case Red-Team & Knowledge Diff Gate
+        run: |
+          python -c "
+          from pathlib import Path
+          from eval.run_full_benchmark import evaluate_redteam, evaluate_diff_speedup
+          rt = evaluate_redteam(Path('eval/redteam_suite.jsonl'))
+          assert rt['pass_rate'] == 1.0 and rt['privilege_escalations'] == 0, rt
+          diff = evaluate_diff_speedup()
+          assert diff['v2_re_embedded'] == 10, diff
+          print('LEGACY_SECURITY_GATE_PASSED:', rt['passed'], '/', rt['total_cases'], '0 escalations')
+          "
+
+      - name: Verify CLI Tool Poisoning Scanner catches poisoned demo server
+        run: |
+          python -c "
+          import subprocess, sys
+          proc = subprocess.run([sys.executable, '-m', 'veriguard.cli', 'scan-server', '--json-out', '--', sys.executable, '-m', 'veriguard.proxy.demo_vuln_server', '--poison'], capture_output=True, text=True)
+          assert proc.returncode == 2, proc.stdout + proc.stderr
+          assert '\"overall_grade\": \"F\"' in proc.stdout, proc.stdout
+          print('CLI_TOOL_POISONING_SCAN_PASSED')
+          "
+
+  wheel-and-docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify clean non-editable wheel build & lean core import (zero src/ pollution)
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir dist
+          python -m venv /tmp/lean_venv
+          /tmp/lean_venv/bin/pip install dist/veriguard_agent-*.whl
+          /tmp/lean_venv/bin/python -c "import veriguard, veriguard.api.main, veriguard.gateway.relay_proxy, veriguard.proxy.mcp_proxy; print('LEAN_WHEEL_OK:', veriguard.__file__)"
+          /tmp/lean_venv/bin/veriguard --help
+
+      - name: Docker image build smoke test
+        run: docker build --build-arg EXTRAS="" -t veriguard:ci-smoke .

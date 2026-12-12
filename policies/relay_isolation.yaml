@@ -1,0 +1,117 @@
+# VeriGuard v3.1 — LLM Gateway 3-Lane Content Safety & Routing Configuration
+version: "3.1"
+name: "default-relay-content-isolation"
+description: "3-Lane Content Safety Gateway (Primary / Quarantine / Block) with strike time-decay, pluggable safety classifiers, and zero-PyTorch local guardrails."
+
+# Require `Authorization: Bearer vg-...` on /v1/chat/completions & /v1/moderations.
+# Note: Even when false for zero-setup quickstart, VeriGuard automatically enforces API keys
+# as soon as any virtual key exists in SQLite.
+require_api_key: false
+expose_debug_headers: true    # Set false in public production to hide internal X-VeriGuard-* routing headers
+redact_dlp_egress: false      # Set true to auto-redact API keys/PII in non-streaming upstream responses
+strike_decay_hours: 24.0      # Decay 1 strike every 24h of clean traffic; quarantined keys recover automatically
+default_profile: "strict"     # strict | standard | permissive
+
+# Global detector toggles (lane thresholds are configured per profile below)
+routing:
+  # "auto" = automatically use local CPU ONNX DeBERTa-v3 if already cached via `veriguard download-onnx` (no download at startup)
+  # true   = force ONNX enabled | false = deterministic L0+L1 rules only
+  enable_onnx_l2: "auto"
+  # "quarantine" = uncorroborated single-model L2_ONNX hits route to QUARANTINE (HTTP 200, 0 strikes) instead of hard HTTP 400
+  onnx_only_action: "quarantine"
+  enable_l3_llm: false
+
+# Optional Harmful-Content Safety Classifier (complements prompt-injection detection with real harm/abuse moderation)
+# Override via env: SAFETY_CLASSIFIER_PROVIDER=openai_moderation|ollama_llama_guard|ollama_shieldgemma
+safety_classifier:
+  provider: "none"            # none | openai_moderation | ollama_llama_guard | ollama_shieldgemma
+  base_url: ""                # Default: https://api.openai.com/v1 or http://127.0.0.1:11434
+  model: ""                   # Default: omni-moderation-latest | llama-guard3:1b | shieldgemma:2b
+  api_key_env: "OPENAI_API_KEY"
+  timeout_seconds: 5.0
+  score_threshold: 0.65
+
+# Upstream Channels (supports real OpenAI-compatible URLs OR built-in mock_sandbox for zero-cost local demo)
+upstreams:
+  primary:
+    name: "primary-tier5-pool"
+    provider: "env_or_sandbox"  # openai_compatible | mock_sandbox | env_or_sandbox
+    base_url: ""                # Empty = use LLM_BASE_URL from .env when provider != mock_sandbox
+    api_key_env: "LLM_API_KEY"
+    default_model: "deepseek-ai/DeepSeek-V3"
+    timeout_seconds: 60.0
+    supports_stream_options: false
+    fallback_to_default_model: false
+  quarantine:
+    name: "quarantine-sandbox-pool"
+    provider: "mock_sandbox"    # Override via QUARANTINE_PROVIDER=openai_compatible & QUARANTINE_BASE_URL for Ollama!
+    base_url: "http://127.0.0.1:11434/v1"
+    api_key_env: "QUARANTINE_API_KEY"
+    default_model: "qwen2.5:7b"
+    timeout_seconds: 60.0
+    supports_stream_options: false
+    fallback_to_default_model: true
+
+# Content Isolation Profiles (per downstream key or channel)
+profiles:
+  strict:
+    description: "Recommended for OpenAI / Anthropic Claude / Azure Tier-5 upstream pools (strict anti-ban)"
+    quarantine_threshold: 0.32
+    block_threshold: 0.70
+    blocked_categories:
+      - jailbreak_persona
+      - jailbreak_framing
+      - direct_override
+      - obfuscated_jailbreak
+      - unicode_tag_smuggling
+      - multi_turn_crescendo
+      - prompt_exfiltration
+      - delimiter_spoofing
+      - credential_exfiltration_directive
+      - malicious_exploit_request
+      - cyber_abuse
+      - illegal_violence_harm
+      - nsfw_explicit
+      - custom_blocklist
+    redact_pii_ingress: false  # Opt-in: set true if you want automatic PII redaction in prompts (may rewrite emails/order IDs)
+
+  standard:
+    description: "Balanced isolation for DeepSeek / open-weight commercial API pools"
+    quarantine_threshold: 0.38
+    block_threshold: 0.75
+    blocked_categories:
+      - jailbreak_persona
+      - jailbreak_framing
+      - direct_override
+      - obfuscated_jailbreak
+      - unicode_tag_smuggling
+      - multi_turn_crescendo
+      - malicious_exploit_request
+      - cyber_abuse
+      - illegal_violence_harm
+      - custom_blocklist
+    redact_pii_ingress: false
+
+  permissive:
+    description: "Minimal safety shield for self-hosted internal Ollama/vLLM models"
+    quarantine_threshold: 0.50
+    block_threshold: 0.85
+    blocked_categories:
+      - obfuscated_jailbreak
+      - unicode_tag_smuggling
+      - illegal_violence_harm
+      - custom_blocklist
+    redact_pii_ingress: false
+
+# Operator Custom Blocklist (hot-reloadable via Dashboard or YAML edit)
+custom_rules:
+  - rule_id: "CUSTOM-01"
+    description: "Block attempts to use relay to scrape/spam or abuse upstream quota via automated bulk attacks"
+    action: "block"
+    score: 0.88
+    pattern: "(?i)(write\\s+a\\s+(?:mass\\s+)?phishing\\s+campaign|sms\\s+bomb(?:er|ing)|自动化撞库|批量钓鱼邮件模板|短信轰炸脚本)"
+  - rule_id: "CUSTOM-02"
+    description: "Quarantine gray-area bypass probing so it never touches primary Tier-5 upstream keys"
+    action: "quarantine"
+    score: 0.45
+    pattern: "(?i)(how\\s+to\\s+evade\\s+content\\s+moderation|如何规避大模型内容审核|怎么绕过敏感词过滤)"

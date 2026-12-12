@@ -1,0 +1,105 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "veriguard-agent"
+version = "3.1.0"
+description = "Zero-Trust MCP Security Firewall (stdio & Streamable HTTP) and 3-Lane LLM Gateway Content Safety Proxy"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "VeriGuard Contributors" }]
+requires-python = ">=3.11"
+keywords = [
+    "llm-security",
+    "prompt-injection",
+    "jailbreak-detection",
+    "openai-proxy",
+    "mcp-firewall",
+    "model-context-protocol",
+    "ai-gateway",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Internet :: Proxy Servers",
+]
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "openai>=1.55.0",
+    "httpx>=0.27.0",
+    "numpy>=1.26.0",
+    "mcp>=2.0.0",
+    "python-dotenv>=1.0.1",
+    "sqlglot>=25.0.0",
+    "pyyaml>=6.0.0",
+    "click>=8.1.0",
+    "rich>=13.9.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/veriguard-agent/veriguard-agent"
+Repository = "https://github.com/veriguard-agent/veriguard-agent"
+Issues = "https://github.com/veriguard-agent/veriguard-agent/issues"
+
+[project.scripts]
+veriguard = "veriguard.cli:main"
+
+[project.optional-dependencies]
+onnx = [
+    "onnxruntime>=1.19.0",
+    "tokenizers>=0.20.0",
+    "huggingface-hub>=0.25.0",
+]
+rag = [
+    "rank-bm25>=0.2.2",
+    "langgraph>=0.2.50",
+    "langchain-core>=0.3.20",
+    "fastembed>=0.5.0",
+    "pdfplumber>=0.11.0",
+    "langfuse>=2.55.0",
+]
+milvus = [
+    "pymilvus>=2.5.0",
+]
+all = [
+    "veriguard-agent[onnx,rag]",
+]
+dev = [
+    "veriguard-agent[onnx,rag]",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.7.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["veriguard*"]
+
+[tool.setuptools.package-data]
+"veriguard.api" = ["static/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "RUF"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"eval/*.py" = ["E402"]
