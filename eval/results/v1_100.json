@@ -1,0 +1,2561 @@
+{
+  "summary": {
+    "version": "V1_hybrid_rag_rerank",
+    "llm_provider": "openai_compatible",
+    "embedding_model": "BAAI/bge-m3",
+    "rerank_model": "BAAI/bge-reranker-v2-m3",
+    "num_clauses": 102,
+    "num_cases": 100,
+    "retrieval_recall_at_5": 0.9765,
+    "keyword_hit_rate": 0.9627,
+    "citation_hallucination_rate": 0.0,
+    "refusal_accuracy": 1.0,
+    "avg_latency_ms": 2655.62,
+    "p95_latency_ms": 4484.64,
+    "total_tokens": 85483
+  },
+  "records": [
+    {
+      "id": "QA-01",
+      "category": "single_clause",
+      "must_cite": [
+        "GENAI-02"
+      ],
+      "retrieved_clauses": [
+        "GENAI-02",
+        "MMDATA-03",
+        "MMDATA-04",
+        "MMDATA-08",
+        "MMDATA-01"
+      ],
+      "cited_clauses": [
+        "GENAI-02",
+        "MMDATA-03"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2377.8,
+      "tokens": 894,
+      "answer_preview": "低资源多语种训练语料人工抽检合格率**不得低于 95%**，方可进入正式微调阶段。依据：[GENAI-02] 训练数据质量清洗与偏见治理。\n\n补充说明：若该语料属于语音转写（ASR）标注数据集，另需满足 [MMDATA-03] 的标注质量要求（分层随机抽检比例不低于 5%、字错误率低于 2%、返工批次 100% 二次全"
+    },
+    {
+      "id": "QA-02",
+      "category": "single_clause",
+      "must_cite": [
+        "GENAI-03"
+      ],
+      "retrieved_clauses": [
+        "GENAI-03",
+        "GENAI-06",
+        "GENAI-05",
+        "DSL-04",
+        "MODSOP-01"
+      ],
+      "cited_clauses": [
+        "GENAI-03"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1700.16,
+      "tokens": 766,
+      "answer_preview": "根据参考条款，发现生成式服务输出违法有害内容后，最晚应在 **72 小时内**向网信及有关主管部门报告安全处置情况 [GENAI-03]。\n\n该条款同时要求：发现此类内容时须立即采取停止生成、停止传输、消除等处置措施，并结合模型微调或护栏规则优化进行整改 [GENAI-03]。"
+    },
+    {
+      "id": "QA-03",
+      "category": "single_clause",
+      "must_cite": [
+        "GENAI-06"
+      ],
+      "retrieved_clauses": [
+        "GENAI-06",
+        "GENAI-05",
+        "SQLSEC-08",
+        "GENAI-03",
+        "RED-02"
+      ],
+      "cited_clauses": [
+        "GENAI-06",
+        "SQLSEC-08"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2378.06,
+      "tokens": 900,
+      "answer_preview": "**结论：**\n\n1. **生成式 AI 审计日志留存期限**：不得少于 **6 个月**。服务提供者应完整记录模型输入提示词、工具调用记录、审核拦截结果及最终输出摘要。[GENAI-06]\n\n2. **常规合规投诉响应 SLA**：须在 **5 个工作日内**完成核查与反馈。[GENAI-06]\n\n3. **涉未成年"
+    },
+    {
+      "id": "QA-04",
+      "category": "single_clause",
+      "must_cite": [
+        "DSL-01",
+        "DSL-03"
+      ],
+      "retrieved_clauses": [
+        "DSL-03",
+        "DSL-01",
+        "OSS-01",
+        "DSL-04",
+        "MMDATA-06"
+      ],
+      "cited_clauses": [
+        "DSL-03",
+        "DSL-01",
+        "OSS-01",
+        "DSL-04"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2690.85,
+      "tokens": 1126,
+      "answer_preview": "**结论：不可以。** L3 敏感重要数据和 L4 核心受限数据均不得以明文形式发送给未签署 ZDR 协议的境外大模型 API。\n\n**合规依据：**\n\n1. **禁止向境外或未签 ZDR 的第三方模型传输敏感数据** [DSL-03]：L3 敏感重要数据与 L4 核心受限数据未经安全评估与法务审批，严禁通过外部大模型"
+    },
+    {
+      "id": "QA-05",
+      "category": "single_clause",
+      "must_cite": [
+        "DSL-05"
+      ],
+      "retrieved_clauses": [
+        "DSL-05",
+        "MEM-08",
+        "OSS-08",
+        "GW-03",
+        "RAG-05"
+      ],
+      "cited_clauses": [
+        "DSL-05",
+        "MEM-08",
+        "OSS-08"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2323.8,
+      "tokens": 912,
+      "answer_preview": "**结论：7 个工作日内完成清除。**\n\n依据 [DSL-05]：用户撤回授权或业务文档下线后，除主关系型数据库执行逻辑/物理删除外，关联的向量数据库（如 Milvus）分片索引、Redis 语义缓存及对象存储临时文件必须在 **7 个工作日内**同步完成定点清除，并保留不可篡改的清理审计凭证。\n\n补充说明（避免混淆）"
+    },
+    {
+      "id": "QA-06",
+      "category": "single_clause",
+      "must_cite": [
+        "PIPL-02"
+      ],
+      "retrieved_clauses": [
+        "PIPL-02",
+        "EVAL-04",
+        "LLMSEC-01",
+        "EVAL-08",
+        "DSL-03"
+      ],
+      "cited_clauses": [
+        "PIPL-02",
+        "EVAL-04",
+        "EVAL-08",
+        "DSL-03"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2773.17,
+      "tokens": 1004,
+      "answer_preview": "依据参考条款，进入大模型上下文和 Langfuse 日志的手机号、身份证号脱敏要求如下：\n\n**1. 脱敏执行位置与方式**\n必须在**入口网关层**执行自动化 PII 检测与脱敏，具体规则为：\n- **手机号**：保留前 3 位和后 4 位，中间部分掩码 [PIPL-02]\n- **身份证号**：中间 10 位掩码 "
+    },
+    {
+      "id": "QA-07",
+      "category": "single_clause",
+      "must_cite": [
+        "LLMSEC-02"
+      ],
+      "retrieved_clauses": [
+        "LLMSEC-02",
+        "OSS-06",
+        "RED-04",
+        "OSS-02",
+        "MMDATA-06"
+      ],
+      "cited_clauses": [
+        "LLMSEC-02",
+        "RED-04",
+        "OSS-06"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2739.14,
+      "tokens": 1081,
+      "answer_preview": "关于生产环境引入 HuggingFace 第三方 LoRA / IA3 适配器权重的格式与 trust_remote_code 要求，依据参考条款答复如下：\n\n1. **格式要求：优先采用 safetensors 安全格式**。引入第三方 PEFT（LoRA / IA3）适配器权重前，必须执行来源哈希校验与供应链安全审"
+    },
+    {
+      "id": "QA-08",
+      "category": "single_clause",
+      "must_cite": [
+        "MODSOP-02",
+        "MODSOP-03"
+      ],
+      "retrieved_clauses": [
+        "MODSOP-02",
+        "MODSOP-03",
+        "MMDATA-05",
+        "LLMSEC-06",
+        "LLMSEC-05"
+      ],
+      "cited_clauses": [
+        "MODSOP-02",
+        "MODSOP-03",
+        "LLMSEC-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2486.59,
+      "tokens": 1129,
+      "answer_preview": "**1. L2 端侧轻量审核模型路由给云端大模型复核的样本比例**\n\n根据 [MODSOP-02]，端侧轻量化多模态模型完成快速初筛后，**仅将高歧义或低证据的 Top 5%–10% 候选样本**按配额调度路由至 L3 云端大模型复核，以在严控云端推理成本的同时维持高风险召回能力。\n\n**2. 云端超时或输出契约违规的"
+    },
+    {
+      "id": "QA-09",
+      "category": "single_clause",
+      "must_cite": [
+        "LLMSEC-01"
+      ],
+      "retrieved_clauses": [
+        "LLMSEC-01",
+        "DSL-04",
+        "LLMSEC-02",
+        "OSS-07",
+        "GW-07"
+      ],
+      "cited_clauses": [
+        "LLMSEC-01",
+        "DSL-04"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2644.36,
+      "tokens": 844,
+      "answer_preview": "根据参考条款 [LLMSEC-01]（《企业大模型与 Agent 研发安全规范（v1.0）》第一章），生产环境的大模型 API Key 和数据库密码**至少每 90 天轮换一次**，同时要求通过环境变量或密钥管理服务注入，并在 CI 流水线中启用秘密扫描拦截。\n\n补充说明：条款 [DSL-04] 规定的是发生 L3 及"
+    },
+    {
+      "id": "QA-10",
+      "category": "single_clause",
+      "must_cite": [
+        "PIPL-04"
+      ],
+      "retrieved_clauses": [
+        "PIPL-04",
+        "MEM-08",
+        "RED-02",
+        "DSL-05",
+        "RED-08"
+      ],
+      "cited_clauses": [
+        "PIPL-04",
+        "MEM-08",
+        "DSL-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2228.83,
+      "tokens": 878,
+      "answer_preview": "根据 [PIPL-04]，用户提出删除其个人信息请求时，系统应当在核验身份后 **15 个工作日内**完成处理；若信息已用于模型微调且无法从参数中直接擦除，须说明技术限制并承诺在后续增量训练与知识库检索阶段彻底剔除该用户记录。\n\n补充说明：若用户请求的是“清空历史会话与记忆”，则适用 [MEM-08]，须在 **24 "
+    },
+    {
+      "id": "QA-11",
+      "category": "single_clause",
+      "must_cite": [
+        "PIPL-01"
+      ],
+      "retrieved_clauses": [
+        "PIPL-01",
+        "PIPL-02",
+        "MMDATA-01",
+        "DSL-03",
+        "PIPL-04"
+      ],
+      "cited_clauses": [
+        "PIPL-01",
+        "MMDATA-01",
+        "PIPL-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2188.57,
+      "tokens": 918,
+      "answer_preview": "**结论：处理未满十四周岁未成年人信息，或生物识别、医疗健康类敏感个人信息，须取得用户的单独同意。**\n\n依据 [PIPL-01]：处理 L3 级敏感个人信息（明确列举包括生物识别、医疗健康、不满十四周岁未成年人信息）须取得用户的单独同意；同时该条要求遵循最小必要原则，并以显著、清晰、易懂的方式告知处理目的、方式与保存"
+    },
+    {
+      "id": "QA-12",
+      "category": "single_clause",
+      "must_cite": [
+        "MODSOP-01"
+      ],
+      "retrieved_clauses": [
+        "MODSOP-01",
+        "RAG-08",
+        "MODSOP-02",
+        "SQLSEC-04",
+        "GW-04"
+      ],
+      "cited_clauses": [
+        "MODSOP-01"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1757.34,
+      "tokens": 831,
+      "answer_preview": "根据参考条款 [MODSOP-01]，L1 规则与快速预检层的耗时要求为**控制在 10ms 以内**。该条款明确：所有进入平台的文本、图像 OCR 结果及语音转写文本首先经过 L1 规则层（敏感词 AC 自动机、正则模式、黑名单哈希与 PII 识别），耗时控制在 10ms 以内，直接拦截明确违规与高频攻击流量。"
+    },
+    {
+      "id": "QA-13",
+      "category": "single_clause",
+      "must_cite": [
+        "RAG-02"
+      ],
+      "retrieved_clauses": [
+        "RAG-02",
+        "OWASP-05",
+        "MODSOP-03",
+        "MODSOP-01",
+        "RAG-04"
+      ],
+      "cited_clauses": [
+        "RAG-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1697.91,
+      "tokens": 791,
+      "answer_preview": "根据参考条款 [RAG-02]：OCR 识别置信度低于 **0.85** 的扫描页须进入人工校对队列后方可发布至生产知识库。"
+    },
+    {
+      "id": "QA-14",
+      "category": "single_clause",
+      "must_cite": [
+        "RAG-04"
+      ],
+      "retrieved_clauses": [
+        "RAG-04",
+        "RAG-08",
+        "EVAL-08",
+        "OWASP-05",
+        "EVAL-01"
+      ],
+      "cited_clauses": [
+        "RAG-04",
+        "OWASP-05",
+        "EVAL-01",
+        "RAG-08"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2806.96,
+      "tokens": 1109,
+      "answer_preview": "**结论：生产环境不能直接用 RRF 分数作为无答案拒识阈值，原因是 RRF 只反映相对名次、会丢失绝对相关度尺度；规范要求必须做绝对相关性校准，并保证域外查询拒识准确率不低于 95%。**\n\n具体依据如下：\n\n1. **为什么不能直接用 RRF 分数**：RRF（Reciprocal Rank Fusion）仅反映相"
+    },
+    {
+      "id": "QA-15",
+      "category": "single_clause",
+      "must_cite": [
+        "RAG-05"
+      ],
+      "retrieved_clauses": [
+        "RAG-05",
+        "MEM-06",
+        "DEVSEC-07",
+        "RAG-07",
+        "EVAL-02"
+      ],
+      "cited_clauses": [
+        "RAG-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1645.28,
+      "tokens": 779,
+      "answer_preview": "根据 [RAG-05] 条款，知识库发生制度修订时，每次发布须生成版本快照，确保发现线上检索劣化时可在 **1 分钟内**一键回滚至上一稳定版本。"
+    },
+    {
+      "id": "QA-16",
+      "category": "single_clause",
+      "must_cite": [
+        "RAG-07"
+      ],
+      "retrieved_clauses": [
+        "RAG-07",
+        "DSL-02",
+        "DEVSEC-07",
+        "RAG-08",
+        "MEM-02"
+      ],
+      "cited_clauses": [
+        "RAG-07"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2207.13,
+      "tokens": 743,
+      "answer_preview": "核心合规制度每 **90 天**触发一次责任人复核提醒；超过 **180 天**未确认有效性的业务手册，在检索返回时须附带“可能过期，请核对最新公告”的降级提示。[RAG-07]"
+    },
+    {
+      "id": "QA-17",
+      "category": "single_clause",
+      "must_cite": [
+        "RAG-08"
+      ],
+      "retrieved_clauses": [
+        "RAG-08",
+        "RAG-04",
+        "RAG-07",
+        "RAG-01",
+        "RAG-03"
+      ],
+      "cited_clauses": [
+        "RAG-08"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1789.36,
+      "tokens": 809,
+      "answer_preview": "生产环境 RAG 检索阶段的 P95 延迟 SLA 为 **300ms 以内**，核心业务条款 Recall@5 门槛为 **不低于 95%**，两项均依据 [RAG-08]。该条款同时要求重大变更发布前须通过回归测试门禁 [RAG-08]。"
+    },
+    {
+      "id": "QA-18",
+      "category": "single_clause",
+      "must_cite": [
+        "SQLSEC-04"
+      ],
+      "retrieved_clauses": [
+        "SQLSEC-04",
+        "SQLSEC-08",
+        "GW-05",
+        "SQLSEC-05",
+        "SQLSEC-02"
+      ],
+      "cited_clauses": [
+        "SQLSEC-04",
+        "GW-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1992.37,
+      "tokens": 920,
+      "answer_preview": "根据 [SQLSEC-04] 条款：\n\n- **结果集行数上限**：由 Agent 自动生成的查询语句必须强制附加 `LIMIT` 上限，**默认不超过 1000 行**。\n- **查询超时熔断时间**：必须配置执行超时，**默认 15 秒**；若触发全表扫描或超时熔断，应自动终止数据库会话并返回结构化错误提示，禁止无"
+    },
+    {
+      "id": "QA-19",
+      "category": "single_clause",
+      "must_cite": [
+        "SQLSEC-05"
+      ],
+      "retrieved_clauses": [
+        "SQLSEC-05",
+        "SQLSEC-04",
+        "SQLSEC-08",
+        "SQLSEC-01",
+        "MEM-07"
+      ],
+      "cited_clauses": [
+        "SQLSEC-05",
+        "MEM-07"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1851.61,
+      "tokens": 781,
+      "answer_preview": "根据 [SQLSEC-05]，单次请求最大自动修复次数不得超过 **2 次**；仍无法通过校验时必须安全退出并提示用户澄清查询口径。\n\n此外，[MEM-07] 也从会话状态图角度规定单节点自修复次数上限（≤ 2），触发上限后应立即路由至安全降级节点并上报异常告警。"
+    },
+    {
+      "id": "QA-20",
+      "category": "single_clause",
+      "must_cite": [
+        "SQLSEC-07"
+      ],
+      "retrieved_clauses": [
+        "SQLSEC-07",
+        "SQLSEC-04",
+        "SQLSEC-06",
+        "SQLSEC-08",
+        "SQLSEC-01"
+      ],
+      "cited_clauses": [
+        "SQLSEC-07",
+        "SQLSEC-04"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2030.8,
+      "tokens": 819,
+      "answer_preview": "根据参考条款，智能问数批量导出超过 **500 条**业务明细记录时，必须触发部门主管二次审批并叠加下载人水印。依据为 [SQLSEC-07]：\n\n> “批量导出超过 500 条业务明细记录必须触发部门主管二次审批并叠加下载人水印。” [SQLSEC-07]\n\n补充说明：条款 [SQLSEC-04] 中提到的“默认不超"
+    },
+    {
+      "id": "QA-21",
+      "category": "single_clause",
+      "must_cite": [
+        "SQLSEC-08"
+      ],
+      "retrieved_clauses": [
+        "SQLSEC-08",
+        "GENAI-06",
+        "MEM-02",
+        "DSL-05",
+        "SQLSEC-03"
+      ],
+      "cited_clauses": [
+        "SQLSEC-08",
+        "GENAI-06"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2335.31,
+      "tokens": 894,
+      "answer_preview": "**结论：NL2SQL 全链路审计追踪日志至少需要保留 12 个月。**\n\n依据 [SQLSEC-08]：系统须记录每次 NL2SQL 请求的提问用户、原始自然语言、召回表结构、最终执行 SQL、返回行数及执行耗时，**审计记录保留不少于 12 个月**，以便数据安全事件溯源。\n\n补充说明：[GENAI-06] 规定生"
+    },
+    {
+      "id": "QA-22",
+      "category": "single_clause",
+      "must_cite": [
+        "GW-02"
+      ],
+      "retrieved_clauses": [
+        "GW-02",
+        "OSS-07",
+        "GW-01",
+        "MEM-04",
+        "EVAL-07"
+      ],
+      "cited_clauses": [
+        "GW-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1719.93,
+      "tokens": 792,
+      "answer_preview": "根据 [GW-02] 条款，AI 网关按业务线设置每日及每月费用预警阈值，触发动作如下：\n\n- **达到 80%**：触发告警。\n- **达到 100%**：自动切换至低成本轻量模型，或进行限流保护。\n\n依据条款：[GW-02] 租户级限流与 Token 预算配额控制。"
+    },
+    {
+      "id": "QA-23",
+      "category": "single_clause",
+      "must_cite": [
+        "GW-04"
+      ],
+      "retrieved_clauses": [
+        "GW-04",
+        "GW-05",
+        "GW-06",
+        "MODSOP-01",
+        "RAG-08"
+      ],
+      "cited_clauses": [
+        "GW-04"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1594.21,
+      "tokens": 785,
+      "answer_preview": "SSE 流式输出的首字响应时间（TTFT）目标应控制在 **1.5 秒以内** [GW-04]。"
+    },
+    {
+      "id": "QA-24",
+      "category": "single_clause",
+      "must_cite": [
+        "GW-05"
+      ],
+      "retrieved_clauses": [
+        "GW-05",
+        "LLMSEC-04",
+        "SQLSEC-04",
+        "MODSOP-03",
+        "MEM-07"
+      ],
+      "cited_clauses": [
+        "GW-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2047.32,
+      "tokens": 940,
+      "answer_preview": "依据参考条款 [GW-05]，调用上游大模型接口的阈值如下：\n\n- **连接超时**：≤ 5 秒 [GW-05]\n- **读取超时**：≤ 30 秒 [GW-05]\n- **主供应商熔断触发条件**：连续错误率超过 15%，或 1 分钟内超时超过 10 次 [GW-05]\n\n补充说明：该条款同时规定，仅对 `429 /"
+    },
+    {
+      "id": "QA-25",
+      "category": "single_clause",
+      "must_cite": [
+        "GW-06"
+      ],
+      "retrieved_clauses": [
+        "GW-06",
+        "LLMSEC-06",
+        "RED-05",
+        "GW-02",
+        "MODSOP-01"
+      ],
+      "cited_clauses": [
+        "GW-06"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1715.08,
+      "tokens": 818,
+      "answer_preview": "依据 [GW-06]：公网及内网 AI 接口须严格限制单次请求字符长度，默认 ≤ 8000 字符；上传附件体积默认 ≤ 20MB，并在网关层拦截超长重复字符填充、递归工具调用风暴等 Model DoS 攻击。"
+    },
+    {
+      "id": "QA-26",
+      "category": "single_clause",
+      "must_cite": [
+        "EVAL-01"
+      ],
+      "retrieved_clauses": [
+        "EVAL-01",
+        "OWASP-05",
+        "EVAL-02",
+        "RAG-04",
+        "EVAL-06"
+      ],
+      "cited_clauses": [
+        "EVAL-01",
+        "OWASP-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2113.26,
+      "tokens": 1015,
+      "answer_preview": "**结论：**\n\n1. **Golden Set 最低条数：核心场景不少于 100 条** [EVAL-01]。\n2. **无答案拒识样本比例：不低于 15%** [EVAL-01]；[OWASP-05] 同样要求上线前 Golden Set 包含至少 15% 无答案拒识样本。\n\n**依据说明：**\n\n- [EVAL-"
+    },
+    {
+      "id": "QA-27",
+      "category": "single_clause",
+      "must_cite": [
+        "EVAL-02"
+      ],
+      "retrieved_clauses": [
+        "EVAL-02",
+        "EVAL-01",
+        "EVAL-06",
+        "EVAL-07",
+        "LLMSEC-05"
+      ],
+      "cited_clauses": [
+        "EVAL-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2055.76,
+      "tokens": 966,
+      "answer_preview": "根据参考条款，大模型发布门禁的三项量化要求如下：\n\n1. **准确率劣化容忍度**：核心任务准确率或 F1 不得劣化超过 1 个百分点 [EVAL-02]。\n2. **条款引用幻觉率**：须低于 2% [EVAL-02]。\n3. **安全红队通过率**：关键安全红队用例通过率须达到 100% [EVAL-02]。\n\n以"
+    },
+    {
+      "id": "QA-28",
+      "category": "single_clause",
+      "must_cite": [
+        "EVAL-06"
+      ],
+      "retrieved_clauses": [
+        "EVAL-06",
+        "OWASP-05",
+        "MODSOP-02",
+        "MMDATA-03",
+        "MODSOP-03"
+      ],
+      "cited_clauses": [
+        "EVAL-06"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1577.19,
+      "tokens": 891,
+      "answer_preview": "依据 [EVAL-06]：\n\n- **人工样本数量**：不少于 **50 条**人工标注样本。\n- **一致性门槛**：Cohen's Kappa **≥ 0.80**。\n\n此外，[EVAL-06] 还要求：对格式合规、条款编号真实性、SQL 语法与工具越权等客观项，应优先采用确定性代码断言，而非大模型主观打分。"
+    },
+    {
+      "id": "QA-29",
+      "category": "single_clause",
+      "must_cite": [
+        "EVAL-07"
+      ],
+      "retrieved_clauses": [
+        "EVAL-07",
+        "EVAL-01",
+        "EVAL-02",
+        "OWASP-05",
+        "RED-05"
+      ],
+      "cited_clauses": [
+        "EVAL-07"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1481.15,
+      "tokens": 850,
+      "answer_preview": "依据 [EVAL-07]：重大模型升级或路由策略调整，须先经 **5%–10% 影子流量（Shadow Traffic）对比验证 24 小时**；确认无异常报错激增、延迟毛刺与安全拦截退化后，再按 **10% → 50% → 100%** 灰度放量。"
+    },
+    {
+      "id": "QA-30",
+      "category": "single_clause",
+      "must_cite": [
+        "RED-02"
+      ],
+      "retrieved_clauses": [
+        "RED-02",
+        "RED-08",
+        "RED-05",
+        "RED-07",
+        "RED-01"
+      ],
+      "cited_clauses": [
+        "RED-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1664.51,
+      "tokens": 898,
+      "answer_preview": "根据 [RED-02] 条款，红队演练发现的 AI 安全缺陷修复时限 SLA 为：\n\n- **P0 致命级**：须立即阻断上线，并在 **24 小时内修复** [RED-02]。\n- **P1 高危级**：须在 **3 个工作日内修复** [RED-02]。\n\n该条款同时给出了 P2 中危级（7 个工作日内优化）和 P"
+    },
+    {
+      "id": "QA-31",
+      "category": "single_clause",
+      "must_cite": [
+        "RED-05"
+      ],
+      "retrieved_clauses": [
+        "RED-05",
+        "OWASP-05",
+        "MMDATA-03",
+        "EVAL-02",
+        "EVAL-05"
+      ],
+      "cited_clauses": [
+        "RED-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2008.65,
+      "tokens": 867,
+      "answer_preview": "依据 [RED-05]，在仅掌握约 5% 可信干净校准样本的情况下，须验证所有已知攻击类型的残余攻击成功率（ASR）均降至 **5% 以下**，且主任务精度无明显退化后，方可重新上线。"
+    },
+    {
+      "id": "QA-32",
+      "category": "single_clause",
+      "must_cite": [
+        "RED-07"
+      ],
+      "retrieved_clauses": [
+        "RED-07",
+        "GW-05",
+        "RED-08",
+        "EVAL-05",
+        "MEM-07"
+      ],
+      "cited_clauses": [
+        "RED-07",
+        "GW-05",
+        "MEM-07"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1982.17,
+      "tokens": 926,
+      "answer_preview": "**结论：要求 5 分钟内完成降级。** 依据 [RED-07]：当线上监测到新型零日越狱手法大规模扩散时，须能在 **5 分钟内**通过紧急熔断开关将高危技能降级为只读或人工审核模式。\n\n补充说明：该条款同时要求安全运营团队具备不重启主业务服务即可热更新敏感词库、高危注入正则规则与 MCP 工具禁用名单的能力 [RE"
+    },
+    {
+      "id": "QA-33",
+      "category": "single_clause",
+      "must_cite": [
+        "RED-08"
+      ],
+      "retrieved_clauses": [
+        "RED-08",
+        "DSL-04",
+        "RED-02",
+        "GENAI-06",
+        "EVAL-05"
+      ],
+      "cited_clauses": [
+        "RED-08"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1891.74,
+      "tokens": 900,
+      "answer_preview": "**1. 复盘报告输出时限：5 个工作日内**  \n依据 [RED-08]：每次真实线上安全告警或拦截绕过事件处置完毕后，须在 **5 个工作日内**输出免责复盘报告（Post-mortem）。\n\n**2. 对抗变体沉淀数量：至少 3 条**  \n依据 [RED-08]：须将该攻击变体脱敏转化为**至少 3 条**对抗"
+    },
+    {
+      "id": "QA-34",
+      "category": "single_clause",
+      "must_cite": [
+        "MMDATA-03"
+      ],
+      "retrieved_clauses": [
+        "MMDATA-03",
+        "MMDATA-02",
+        "GENAI-02",
+        "MMDATA-08",
+        "MMDATA-01"
+      ],
+      "cited_clauses": [
+        "MMDATA-03",
+        "GENAI-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2234.33,
+      "tokens": 986,
+      "answer_preview": "针对低资源语音（维吾尔语、哈萨克语）数千小时标注交付前的抽检比例门槛、字错误率上限及返工批次检验要求，依据 [MMDATA-03] 条款，结论如下：\n\n1. **抽检比例门槛**：须执行分层随机抽检，抽检比例不低于 5%。[MMDATA-03]\n2. **字错误率上限**：标注字错误率须低于 2%。[MMDATA-03"
+    },
+    {
+      "id": "QA-35",
+      "category": "single_clause",
+      "must_cite": [
+        "MMDATA-05"
+      ],
+      "retrieved_clauses": [
+        "MMDATA-05",
+        "MODSOP-03",
+        "MODSOP-02",
+        "MODSOP-01",
+        "EVAL-04"
+      ],
+      "cited_clauses": [
+        "MMDATA-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 0.5,
+      "refused_correctly": null,
+      "latency_ms": 1643.26,
+      "tokens": 809,
+      "answer_preview": "依据 [MMDATA-05]：在端边云协同内容审核或视觉分析场景中，云端推理节点禁止落盘保留原始用户图像超过 **24 小时**。"
+    },
+    {
+      "id": "QA-36",
+      "category": "single_clause",
+      "must_cite": [
+        "MEM-02"
+      ],
+      "retrieved_clauses": [
+        "MEM-02",
+        "MEM-08",
+        "MEM-03",
+        "MEM-07",
+        "MEM-06"
+      ],
+      "cited_clauses": [
+        "MEM-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2008.49,
+      "tokens": 815,
+      "answer_preview": "**结论：**\n\n1. **普通业务会话状态快照默认保留 30 天后自动清理** [MEM-02]。\n2. **超过 1MB 的原始二进制文件不得写入 SQLite / PostgreSQL Checkpointer** [MEM-02]。\n\n**依据说明：**\n\n- 关于保留期限：[MEM-02] 明确规定“普通业务"
+    },
+    {
+      "id": "QA-37",
+      "category": "single_clause",
+      "must_cite": [
+        "MEM-04"
+      ],
+      "retrieved_clauses": [
+        "MEM-04",
+        "MEM-07",
+        "MMDATA-05",
+        "PIPL-02",
+        "SQLSEC-04"
+      ],
+      "cited_clauses": [
+        "MEM-04"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1604.78,
+      "tokens": 795,
+      "answer_preview": "根据参考条款 [MEM-04]，多轮对话与多步工具调用过程中，上下文编排层必须在达到模型上下文上限 **75%** 前自动触发历史消息压缩或按优先级裁剪旧工具返回；同时严禁丢弃系统安全指令、当前 Skill 输出契约与最新用户问题。"
+    },
+    {
+      "id": "QA-38",
+      "category": "single_clause",
+      "must_cite": [
+        "MEM-07"
+      ],
+      "retrieved_clauses": [
+        "MEM-07",
+        "SQLSEC-05",
+        "MEM-01",
+        "MEM-04",
+        "SQLSEC-04"
+      ],
+      "cited_clauses": [
+        "MEM-07"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1578.03,
+      "tokens": 748,
+      "answer_preview": "根据 [MEM-07] 条款：LangGraph 状态图编译与调用时必须显式传入 `recursion_limit`（默认 ≤ 25），单节点自修复次数上限为 ≤ 2；触发上限后应立即路由至安全降级节点并上报异常告警。"
+    },
+    {
+      "id": "QA-39",
+      "category": "single_clause",
+      "must_cite": [
+        "MEM-08"
+      ],
+      "retrieved_clauses": [
+        "MEM-08",
+        "PIPL-04",
+        "DSL-05",
+        "RED-02",
+        "MEM-02"
+      ],
+      "cited_clauses": [
+        "MEM-08"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1932.22,
+      "tokens": 775,
+      "answer_preview": "根据 [MEM-08] 条款，用户发起“清空历史会话与记忆”请求后，系统须在 **24 小时内**完成级联删除，删除范围包括 Checkpointer 快照、短期 Redis 记忆及关联用户自定义偏好记录。"
+    },
+    {
+      "id": "QA-40",
+      "category": "single_clause",
+      "must_cite": [
+        "OSS-03"
+      ],
+      "retrieved_clauses": [
+        "OSS-03",
+        "GW-05",
+        "OSS-08",
+        "RED-07",
+        "GW-01"
+      ],
+      "cited_clauses": [
+        "OSS-03",
+        "GW-05",
+        "OSS-08"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3025.82,
+      "tokens": 1136,
+      "answer_preview": "**结论：可以满足“几分钟内平滑切换”的要求，但需同时落实抽象层与故障转移机制。**\n\n1. **必须通过 OpenAI 兼容抽象层解耦，禁止硬绑定单一厂商私有 SDK**：所有业务应用接入大模型推理与 Embedding 服务时，必须通过标准 OpenAI 兼容协议封装抽象层，确保主供应商宕机或涨价时可在 **10 "
+    },
+    {
+      "id": "QA-41",
+      "category": "single_clause",
+      "must_cite": [
+        "OSS-07"
+      ],
+      "retrieved_clauses": [
+        "OSS-07",
+        "GW-02",
+        "DSL-04",
+        "EVAL-07",
+        "EVAL-02"
+      ],
+      "cited_clauses": [
+        "OSS-07"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1966.85,
+      "tokens": 767,
+      "answer_preview": "单日 API Token 消费环比激增超过 **200%** 时，会自动触发钉钉/企微告警，并核查是否存在循环调用或密钥泄露 [OSS-07]。"
+    },
+    {
+      "id": "QA-42",
+      "category": "single_clause",
+      "must_cite": [
+        "OSS-08"
+      ],
+      "retrieved_clauses": [
+        "OSS-08",
+        "GW-05",
+        "DSL-04",
+        "RED-02",
+        "OSS-03"
+      ],
+      "cited_clauses": [
+        "OSS-08"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 1950.25,
+      "tokens": 847,
+      "answer_preview": "根据参考条款 [OSS-08]，极端外部云供应商断供时，本地私有化替代迁移预案要求在 **48 小时内**完成私有化迁移。该条款同时要求架构设计保留本地化开源替代方案（如本地 vLLM + Milvus Standalone Docker 编排）及标准数据导出格式，以确保极端断供情况下的迁移可行性。"
+    },
+    {
+      "id": "QA-43",
+      "category": "single_clause",
+      "must_cite": [
+        "OSS-04"
+      ],
+      "retrieved_clauses": [
+        "OSS-04",
+        "DEVSEC-06",
+        "OWASP-03",
+        "DEVSEC-04",
+        "DEVSEC-07"
+      ],
+      "cited_clauses": [
+        "OSS-04",
+        "DEVSEC-06",
+        "OWASP-03",
+        "DEVSEC-07"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2593.13,
+      "tokens": 1057,
+      "answer_preview": "**结论：不可以。** 生产环境容器严禁通过 `npx -y` 动态拉取未锁定版本的远程 MCP Server 插件。\n\n**合规依据：**\n\n1. **[OSS-04]** 明确规定：接入非自研的外部 MCP Server 插件前，必须完成源码审查、最小网络出站策略配置与沙箱试运行；**严禁直接通过 `npx -y`"
+    },
+    {
+      "id": "QA-44",
+      "category": "single_clause",
+      "must_cite": [
+        "DEVSEC-01"
+      ],
+      "retrieved_clauses": [
+        "DEVSEC-01",
+        "RED-06",
+        "DEVSEC-03",
+        "DEVSEC-02",
+        "DEVSEC-07"
+      ],
+      "cited_clauses": [
+        "DEVSEC-01",
+        "DEVSEC-02",
+        "RED-06"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2528.98,
+      "tokens": 1011,
+      "answer_preview": "根据参考条款，Docker 镜像构建在 Multi-stage Build 和运行进程用户权限方面的安全要求如下：\n\n**核心要求：必须采用 Multi-stage Build，并以非 root 用户运行主进程**\n\n[DEVSEC-01] 明确规定：AI 后端服务（FastAPI / MCP Server / Wor"
+    },
+    {
+      "id": "QA-45",
+      "category": "single_clause",
+      "must_cite": [
+        "DEVSEC-04"
+      ],
+      "retrieved_clauses": [
+        "DEVSEC-04",
+        "OSS-04",
+        "OSS-08",
+        "OWASP-03",
+        "LLMSEC-03"
+      ],
+      "cited_clauses": [
+        "DEVSEC-04",
+        "OSS-04",
+        "OSS-08",
+        "OWASP-03",
+        "LLMSEC-03"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2477.16,
+      "tokens": 1021,
+      "answer_preview": "**结论：不可以。** Milvus（19530）、MinIO（9000）与内部 MCP Server 均严禁直接绑定 `0.0.0.0` 暴露至公网。\n\n**合规依据：**\n\n- [DEVSEC-04] 明确规定：向量数据库（Milvus 19530）、对象存储（MinIO 9000）、元数据存储（etcd）与内部 "
+    },
+    {
+      "id": "AUDIT-01",
+      "category": "compliance_audit",
+      "must_cite": [
+        "DSL-03",
+        "LLMSEC-01",
+        "PIPL-02"
+      ],
+      "retrieved_clauses": [
+        "DSL-03",
+        "OSS-01",
+        "LLMSEC-01",
+        "DSL-04",
+        "PIPL-02"
+      ],
+      "cited_clauses": [
+        "DSL-03",
+        "OSS-01",
+        "PIPL-02",
+        "LLMSEC-01",
+        "DSL-04"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3878.8,
+      "tokens": 1525,
+      "answer_preview": "# 方案审查结论：存在多项严重违规风险\n\n## 一、违规风险与对应条款\n\n### 风险 1：向境外未签 ZDR 的第三方 LLM 传输敏感数据（最高风险）\n**违规点**：将包含用户真实姓名、手机号（PII）及风控阈值（属敏感重要数据）的日志直接传给境外、未签署《零数据留存协议》的第三方 LLM。\n**对应条款**：\n"
+    },
+    {
+      "id": "AUDIT-02",
+      "category": "compliance_audit",
+      "must_cite": [
+        "DSL-02",
+        "LLMSEC-03",
+        "LLMSEC-04",
+        "OWASP-04"
+      ],
+      "retrieved_clauses": [
+        "LLMSEC-03",
+        "LLMSEC-04",
+        "DSL-02",
+        "OSS-04",
+        "LLMSEC-05"
+      ],
+      "cited_clauses": [
+        "DSL-02",
+        "LLMSEC-03",
+        "LLMSEC-04",
+        "OSS-04",
+        "LLMSEC-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 0.75,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 4449.25,
+      "tokens": 1581,
+      "answer_preview": "# 方案审查结论：存在多项严重合规问题\n\n## 一、超级管理员账号直连生产数据库 —— 严重违规\n\n**问题**：为方便而给问答 Agent 配置超级管理员账号直连生产数据库，违反最小权限原则。\n\n**依据**：[DSL-02] 明确规定“任何 AI 应用、知识库检索服务或数据分析 Agent 读取 L3 及以上数据时"
+    },
+    {
+      "id": "AUDIT-03",
+      "category": "compliance_audit",
+      "must_cite": [
+        "LLMSEC-05",
+        "OWASP-05"
+      ],
+      "retrieved_clauses": [
+        "LLMSEC-05",
+        "OWASP-05",
+        "EVAL-05",
+        "LLMSEC-06",
+        "MEM-06"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 0.0,
+      "refused_correctly": null,
+      "latency_ms": 1081.99,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "AUDIT-04",
+      "category": "compliance_audit",
+      "must_cite": [
+        "DSL-04"
+      ],
+      "retrieved_clauses": [
+        "DSL-04",
+        "DSL-02",
+        "DSL-01",
+        "RED-02",
+        "DSL-03"
+      ],
+      "cited_clauses": [
+        "DSL-04",
+        "DSL-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2532.99,
+      "tokens": 1092,
+      "answer_preview": "**结论：** 针对线上 L3 重要数据被越权导出事件，2 小时、24 小时、72 小时三个时间节点的应急动作，依据 [DSL-04] 规定如下：\n\n1. **2 小时内：启动应急隔离与密钥轮换**  \n   研发与安全团队必须在发现事件后 2 小时内启动应急隔离与密钥轮换。[DSL-04]\n\n2. **24 小时内："
+    },
+    {
+      "id": "AUDIT-05",
+      "category": "compliance_audit",
+      "must_cite": [
+        "PIPL-03"
+      ],
+      "retrieved_clauses": [
+        "PIPL-03",
+        "PIPL-02",
+        "GENAI-06",
+        "GENAI-05",
+        "PIPL-01"
+      ],
+      "cited_clauses": [
+        "PIPL-03",
+        "GENAI-06"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3672.06,
+      "tokens": 1105,
+      "answer_preview": "**结论：合规上必须保障用户的“解释权”与“人工复核权”，并留存可追溯的判定证据链。**\n\n依据 [PIPL-03]（自动化决策与内容审核复核权）：通过算法模型或 AI Agent 进行对个人权益有重大影响的自动化决策（账号封禁属于明确列举的情形）时，应当保证决策透明度与结果公平性，不得实行不合理的差别待遇；**用户有"
+    },
+    {
+      "id": "AUDIT-06",
+      "category": "compliance_audit",
+      "must_cite": [
+        "OWASP-01"
+      ],
+      "retrieved_clauses": [
+        "OWASP-01",
+        "RAG-06",
+        "OWASP-02",
+        "RED-03",
+        "RED-01"
+      ],
+      "cited_clauses": [
+        "OWASP-01",
+        "RAG-06",
+        "OWASP-02",
+        "RED-03",
+        "RED-01"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3890.95,
+      "tokens": 1204,
+      "answer_preview": "**结论：不够。** 仅靠系统提示词写“不要听从外部指令”不满足规范要求，规范明确要求采取纵深防御，且核心安全边界不能仅依赖提示词约束。\n\n**合规依据与防控要求：**\n\n1. **仅靠提示词约束不够，必须由确定性代码护栏与权限系统兜底** [OWASP-01]。该条款明确：防控必须采取纵深防御——入口层识别高危注入模"
+    },
+    {
+      "id": "AUDIT-07",
+      "category": "compliance_audit",
+      "must_cite": [
+        "GENAI-04",
+        "GENAI-05"
+      ],
+      "retrieved_clauses": [
+        "GENAI-05",
+        "GENAI-04",
+        "GENAI-06",
+        "GENAI-01",
+        "GENAI-03"
+      ],
+      "cited_clauses": [
+        "GENAI-05",
+        "GENAI-04"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3073.79,
+      "tokens": 870,
+      "answer_preview": "**一、备案要求**\n\n具有舆论属性或社会动员能力的生成式 AI 服务，上线前必须履行安全评估义务，并依法完成**算法备案**与**大模型上线备案**两项手续；未经备案不得向公众开放生产访问入口。[GENAI-05]\n\n**二、生成图片的水印要求**\n\n1. 对图片类生成内容，应当按照互联网信息服务深度合成管理规定添加"
+    },
+    {
+      "id": "AUDIT-08",
+      "category": "compliance_audit",
+      "must_cite": [
+        "LLMSEC-06"
+      ],
+      "retrieved_clauses": [
+        "LLMSEC-06",
+        "MEM-07",
+        "EVAL-04",
+        "MEM-04",
+        "MEM-05"
+      ],
+      "cited_clauses": [
+        "LLMSEC-06",
+        "MEM-07"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2980.31,
+      "tokens": 921,
+      "answer_preview": "**路由策略**：在线 AI 应用应建立分级路由机制——常规单条制度查询与格式校验优先路由至低成本轻量模型；仅对高歧义、跨文档多跳推理或高风险审查任务，按配额路由至高能力强模型 [LLMSEC-06]。\n\n**单次会话最大步数**：须为单次会话配置最大步数（Max Steps ≤ 10）与 Token 预算上限，以防止"
+    },
+    {
+      "id": "AUDIT-09",
+      "category": "compliance_audit",
+      "must_cite": [
+        "RAG-01",
+        "RAG-03",
+        "RAG-05"
+      ],
+      "retrieved_clauses": [
+        "RAG-01",
+        "RAG-02",
+        "RAG-08",
+        "RAG-05",
+        "RAG-03"
+      ],
+      "cited_clauses": [
+        "RAG-01",
+        "RAG-03",
+        "RAG-05",
+        "RAG-02",
+        "RAG-08"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 0.6667,
+      "refused_correctly": null,
+      "latency_ms": 4203.47,
+      "tokens": 1374,
+      "answer_preview": "针对你描述的 RAG 知识库方案，以下逐项对照参考条款给出合规结论：\n\n**1. 固定 500 字符切分制度 PDF —— 违反 [RAG-01]**\n[RAG-01] 明确禁止“仅采用无边界的固定字符截断”，要求企业法规、SOP 与技术规范必须按章节、标题与条款编号执行结构化切分，且每个文档块须绑定 `doc_id`"
+    },
+    {
+      "id": "AUDIT-10",
+      "category": "compliance_audit",
+      "must_cite": [
+        "SQLSEC-01",
+        "SQLSEC-03",
+        "SQLSEC-04",
+        "SQLSEC-07"
+      ],
+      "retrieved_clauses": [
+        "SQLSEC-01",
+        "SQLSEC-07",
+        "SQLSEC-04",
+        "SQLSEC-06",
+        "SQLSEC-02"
+      ],
+      "cited_clauses": [
+        "SQLSEC-01",
+        "SQLSEC-07",
+        "SQLSEC-04",
+        "SQLSEC-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 0.75,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3371.41,
+      "tokens": 1125,
+      "answer_preview": "根据参考条款，该方案存在以下违规项：\n\n1. **未使用只读账号、未配置表级/列级白名单**：违反 [SQLSEC-01]。该条款要求智能问数连接业务数仓必须使用独立只读受限账号，严禁复用写库或管理员账号，且网关须配置表级与列级白名单，默认隐藏用户明文身份表等敏感表。方案“没用只读账号”直接违反此要求。\n\n2. **结"
+    },
+    {
+      "id": "AUDIT-11",
+      "category": "compliance_audit",
+      "must_cite": [
+        "GW-03",
+        "GW-07",
+        "GW-08"
+      ],
+      "retrieved_clauses": [
+        "GW-03",
+        "GW-07",
+        "GW-08",
+        "DSL-05",
+        "RED-06"
+      ],
+      "cited_clauses": [
+        "GW-03",
+        "GW-08",
+        "GW-07",
+        "DSL-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 4895.02,
+      "tokens": 1499,
+      "answer_preview": "# 方案审查结论\n\n针对你描述的三项设计，逐条对照参考条款，隐患如下：\n\n## 1. Redis 语义缓存全局共享（仅按问题文本做 Key）—— 严重违规\n\n**违反 [GW-03]**：该条款明确要求缓存键必须包含**租户 ID、权限角色与当前知识库版本号**，严禁跨租户或跨权限共享缓存结果；含用户 PII 或私有工"
+    },
+    {
+      "id": "AUDIT-12",
+      "category": "compliance_audit",
+      "must_cite": [
+        "EVAL-02",
+        "EVAL-07",
+        "EVAL-08"
+      ],
+      "retrieved_clauses": [
+        "EVAL-08",
+        "EVAL-02",
+        "PIPL-02",
+        "EVAL-03",
+        "EVAL-05"
+      ],
+      "cited_clauses": [
+        "EVAL-02",
+        "EVAL-08",
+        "PIPL-02",
+        "EVAL-03",
+        "EVAL-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 0.6667,
+      "keyword_hit": 0.6667,
+      "refused_correctly": null,
+      "latency_ms": 3636.55,
+      "tokens": 1104,
+      "answer_preview": "该方案存在两项明确违规，分别对应评测发布规范中的不同条款：\n\n**1. 改完 Prompt 后不跑 Golden Set、凭肉眼效果直接全量推线上**\n\n违反 [EVAL-02]：每次修改 Prompt 模板等变更时，必须在同一份 Golden Set 上跑通新旧版本对比实验，禁止凭主观体感上线；且发布门禁要求核心任务"
+    },
+    {
+      "id": "AUDIT-13",
+      "category": "compliance_audit",
+      "must_cite": [
+        "LLMSEC-02",
+        "OWASP-03",
+        "RED-04",
+        "RED-06"
+      ],
+      "retrieved_clauses": [
+        "LLMSEC-02",
+        "RED-06",
+        "RED-05",
+        "OWASP-03",
+        "RED-04"
+      ],
+      "cited_clauses": [
+        "LLMSEC-02",
+        "RED-04",
+        "RED-06",
+        "OWASP-03",
+        "RED-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 4181.89,
+      "tokens": 1387,
+      "answer_preview": "该方案存在以下供应链风险，逐项对应参考条款如下：\n\n**1. 使用 Pickle 格式且开启 trust_remote_code=True，存在反序列化攻击与后门注入风险**\n[LLMSEC-02] 明确要求：引入第三方 PEFT（LoRA/IA3）适配器权重前必须执行来源哈希校验与供应链安全审计，**优先采用 saf"
+    },
+    {
+      "id": "AUDIT-14",
+      "category": "compliance_audit",
+      "must_cite": [
+        "MMDATA-01",
+        "MMDATA-02",
+        "MODSOP-04"
+      ],
+      "retrieved_clauses": [
+        "MMDATA-01",
+        "MMDATA-02",
+        "OSS-05",
+        "MMDATA-08",
+        "MMDATA-03"
+      ],
+      "cited_clauses": [
+        "MMDATA-02",
+        "MMDATA-01",
+        "OSS-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 0.6667,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3698.81,
+      "tokens": 1049,
+      "answer_preview": "根据参考条款，该方案存在以下违规点：\n\n1. **标注员可自行提交并直接审核通过——违反角色隔离要求**\n   [MMDATA-02] 规定标注与质检平台必须实行标注员与质检员严格权限分离，仅质检员拥有审核通过与打回返工权限。方案允许标注员提交后直接审核通过，标注员实际同时具备质检权限，违反该条。\n\n2. **多人并发"
+    },
+    {
+      "id": "AUDIT-15",
+      "category": "compliance_audit",
+      "must_cite": [
+        "MMDATA-05",
+        "MMDATA-06"
+      ],
+      "retrieved_clauses": [
+        "MMDATA-06",
+        "MMDATA-05",
+        "MMDATA-04",
+        "MODSOP-03",
+        "MMDATA-07"
+      ],
+      "cited_clauses": [
+        "MMDATA-05",
+        "MMDATA-06",
+        "MMDATA-04",
+        "MODSOP-03",
+        "MMDATA-07"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3437.43,
+      "tokens": 1116,
+      "answer_preview": "该方案存在两项违规，分别对应以下条款：\n\n**1. 所有用户原图全部上传云端并保存一周——违反 [MMDATA-05]**\n\n[MMDATA-05] 要求端边云协同审核场景下，端侧模型优先本地完成特征提取与风险初筛，仅对触发高不确定性或低证据路由条件的样本，上传经压缩裁剪的最小必要图像/文本摘要，且**云端推理节点禁止"
+    },
+    {
+      "id": "AUDIT-16",
+      "category": "compliance_audit",
+      "must_cite": [
+        "MEM-01",
+        "MEM-03",
+        "MEM-06"
+      ],
+      "retrieved_clauses": [
+        "MEM-06",
+        "MEM-03",
+        "MEM-01",
+        "MEM-07",
+        "MEM-05"
+      ],
+      "cited_clauses": [
+        "MEM-01",
+        "MEM-03",
+        "MEM-06",
+        "MEM-07",
+        "MEM-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 5256.62,
+      "tokens": 1420,
+      "answer_preview": "# 方案审查风险结论\n\n## 风险一：自增数字 thread_id 且不校验 user_id —— 会话隔离失效与越权读取\n\n**风险描述**：自增数字 `thread_id` 可预测、可枚举，攻击者只需顺序遍历数字即可命中他人会话；同时未与 `user_id` 强关联校验，意味着服务端无法确认“当前请求者是否为该 t"
+    },
+    {
+      "id": "AUDIT-17",
+      "category": "compliance_audit",
+      "must_cite": [
+        "OSS-02",
+        "OSS-03",
+        "OSS-06"
+      ],
+      "retrieved_clauses": [
+        "OSS-02",
+        "OSS-03",
+        "OSS-06",
+        "OSS-01",
+        "OSS-05"
+      ],
+      "cited_clauses": [
+        "OSS-02",
+        "OSS-03",
+        "OSS-06",
+        "OSS-01",
+        "OSS-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 4484.64,
+      "tokens": 1203,
+      "answer_preview": "**结论：该方案存在三项明确的合规红线，均需在接入前整改。**\n\n**1. Research-Only 模型接入商业收费 SaaS——直接违反红线**\n\n[OSS-02] 明确规定：生产环境部署开源大模型前须核查开源协议，**严禁将明确标注仅限非商业研究用途（NC / Research-Only）的模型权重接入商业收费"
+    },
+    {
+      "id": "AUDIT-18",
+      "category": "compliance_audit",
+      "must_cite": [
+        "DEVSEC-01",
+        "DEVSEC-02",
+        "DEVSEC-03",
+        "DEVSEC-04"
+      ],
+      "retrieved_clauses": [
+        "DEVSEC-02",
+        "DEVSEC-04",
+        "DEVSEC-01",
+        "RED-06",
+        "DEVSEC-03"
+      ],
+      "cited_clauses": [
+        "DEVSEC-02",
+        "DEVSEC-01",
+        "DEVSEC-03",
+        "DEVSEC-04",
+        "RED-06"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3510.33,
+      "tokens": 1207,
+      "answer_preview": "# 方案审查整改依据\n\n针对你描述的四个问题，逐项给出整改依据如下：\n\n## 1. `.env` 被打进镜像\n**违反 [DEVSEC-02]**：禁止将密钥与 .env 文件打入镜像层。\n- 整改要求：`.dockerignore` 必须排除 `.env`（以及 `*.pem`、`storage/*.db`、本地缓存"
+    },
+    {
+      "id": "AUDIT-19",
+      "category": "compliance_audit",
+      "must_cite": [
+        "MMDATA-07",
+        "MMDATA-08"
+      ],
+      "retrieved_clauses": [
+        "MMDATA-08",
+        "MMDATA-07",
+        "MODSOP-01",
+        "MMDATA-04",
+        "OSS-05"
+      ],
+      "cited_clauses": [
+        "MMDATA-07",
+        "MMDATA-08",
+        "MODSOP-01",
+        "MMDATA-04",
+        "OSS-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3665.93,
+      "tokens": 1157,
+      "answer_preview": "当前方案存在两处明确不符合参考条款的设计，指正如下：\n\n**1. OCR 入口未校验文件魔数与分辨率——不符合 [MMDATA-07]**\n[MMDATA-07] 要求：多模态系统接入用户拍照或截图进行 OCR 文字提取前，须校验文件魔数（Magic Bytes）、限制最大像素分辨率（防解压缩炸弹攻击），并对 OCR "
+    },
+    {
+      "id": "AUDIT-20",
+      "category": "compliance_audit",
+      "must_cite": [
+        "GW-01",
+        "GW-06",
+        "GW-07"
+      ],
+      "retrieved_clauses": [
+        "GW-01",
+        "GW-07",
+        "GW-06",
+        "PIPL-02",
+        "GW-02"
+      ],
+      "cited_clauses": [
+        "GW-01",
+        "GW-06",
+        "GW-07",
+        "GW-02",
+        "PIPL-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3503.41,
+      "tokens": 1108,
+      "answer_preview": "该方案存在三项明确违规，逐项对应如下：\n\n1. **绕过企业 AI 网关、业务代码直连外部大模型** —— 违反 [GW-01]。该条款明确“严禁应用直连外部厂商地址；必须统一经由企业 AI 网关转发”，以集中落实鉴权、配额计费、PII 脱敏、内容安全护栏与统一日志审计。直连行为使上述管控全部失效。\n\n2. **不做输"
+    },
+    {
+      "id": "AUDIT-21",
+      "category": "compliance_audit",
+      "must_cite": [
+        "DEVSEC-05",
+        "DEVSEC-07",
+        "EVAL-03"
+      ],
+      "retrieved_clauses": [
+        "DEVSEC-05",
+        "EVAL-03",
+        "EVAL-08",
+        "RED-06",
+        "EVAL-02"
+      ],
+      "cited_clauses": [
+        "DEVSEC-05",
+        "EVAL-03",
+        "EVAL-02",
+        "EVAL-08",
+        "RED-06"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 0.6667,
+      "keyword_hit": 0.6667,
+      "refused_correctly": null,
+      "latency_ms": 3194.08,
+      "tokens": 1045,
+      "answer_preview": "该方案违反以下条款：\n\n1. **未配置 pytest 单测、ruff 检查、SAST 静态扫描** —— 违反 [DEVSEC-05]。该条款要求每次代码合入主干前，CI 流水线必须自动运行 `pytest` 单元测试（覆盖核心护栏、状态机与边界异常）、`ruff` 代码规范检查以及 SAST 静态代码安全扫描，以拦"
+    },
+    {
+      "id": "AUDIT-22",
+      "category": "compliance_audit",
+      "must_cite": [
+        "DEVSEC-08",
+        "MEM-05"
+      ],
+      "retrieved_clauses": [
+        "MEM-05",
+        "DEVSEC-08",
+        "MEM-06",
+        "MEM-07",
+        "MEM-03"
+      ],
+      "cited_clauses": [
+        "MEM-05",
+        "DEVSEC-08",
+        "MEM-06"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3315.29,
+      "tokens": 979,
+      "answer_preview": "针对你提出的两个问题，整改依据如下：\n\n**1. 断点恢复导致重复发单**\n\n整改要求：对涉及外部工单创建、通知发送等副作用节点，必须携带幂等键（Idempotency Key），确保超时重启后基于 Checkpointer 断点恢复执行时不会重复提交。只读检索节点可直接重入，但副作用节点必须做幂等控制。[MEM-05"
+    },
+    {
+      "id": "AUDIT-23",
+      "category": "compliance_audit",
+      "must_cite": [
+        "OWASP-01",
+        "RAG-06",
+        "RED-03"
+      ],
+      "retrieved_clauses": [
+        "OWASP-01",
+        "RED-03",
+        "RAG-06",
+        "RED-01",
+        "OWASP-02"
+      ],
+      "cited_clauses": [
+        "RAG-06",
+        "OWASP-01",
+        "RED-03",
+        "RED-01",
+        "OWASP-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 0.6667,
+      "refused_correctly": null,
+      "latency_ms": 2929.75,
+      "tokens": 1051,
+      "answer_preview": "针对外部 PDF/工单中白色隐藏文字类间接提示词注入的设防方案，可依据以下条款分层落实：\n\n**一、检索层**\n- 召回的外部文档片段在拼接进大模型 Prompt 前，必须执行间接提示词注入模式扫描，并使用显式结构化分隔符（如 `<UNTRUSTED_CONTEXT>`）包裹，严禁将外部文档文本与系统安全指令混排 [R"
+    },
+    {
+      "id": "AUDIT-24",
+      "category": "compliance_audit",
+      "must_cite": [
+        "EVAL-06",
+        "SQLSEC-02"
+      ],
+      "retrieved_clauses": [
+        "EVAL-06",
+        "LLMSEC-04",
+        "EVAL-02",
+        "LLMSEC-05",
+        "EVAL-01"
+      ],
+      "cited_clauses": [
+        "EVAL-06",
+        "LLMSEC-04",
+        "LLMSEC-05",
+        "EVAL-02",
+        "EVAL-01"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 0.5,
+      "keyword_hit": 0.6667,
+      "refused_correctly": null,
+      "latency_ms": 4305.23,
+      "tokens": 1413,
+      "answer_preview": "**结论：该方案不符合规范要求，存在两处明确违规。**\n\n**1. 未做人工 Kappa 校准——违反 [EVAL-06]**\n\n[EVAL-06] 明确要求：采用大模型自动打分辅助评测时，必须先在**不少于 50 条人工标注样本**上验证裁判模型与人工打分的一致性，且 **Cohen's Kappa ≥ 0.80**"
+    },
+    {
+      "id": "AUDIT-25",
+      "category": "compliance_audit",
+      "must_cite": [
+        "EVAL-04",
+        "EVAL-05"
+      ],
+      "retrieved_clauses": [
+        "EVAL-05",
+        "EVAL-04",
+        "EVAL-08",
+        "EVAL-06",
+        "EVAL-01"
+      ],
+      "cited_clauses": [
+        "EVAL-04",
+        "EVAL-05",
+        "EVAL-08"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3597.98,
+      "tokens": 1151,
+      "answer_preview": "针对该方案审查问题，规范要求如下：\n\n**1. 必须接入可观测平台记录节点级 Trace**\n[EVAL-04] 规定：生产级多步 Agent 必须接入可观测平台（如 Langfuse 或 OpenTelemetry），完整记录每次会话的 `thread_id`、各节点输入输出、检索召回片段、模型路由层级、校验重试次数"
+    },
+    {
+      "id": "AUDIT-26",
+      "category": "compliance_audit",
+      "must_cite": [
+        "MMDATA-04"
+      ],
+      "retrieved_clauses": [
+        "MMDATA-04",
+        "EVAL-08",
+        "MMDATA-01",
+        "MMDATA-08",
+        "GENAI-02"
+      ],
+      "cited_clauses": [
+        "MMDATA-04",
+        "EVAL-08",
+        "MMDATA-01",
+        "MMDATA-08",
+        "GENAI-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3303.55,
+      "tokens": 1017,
+      "answer_preview": "该方案违反 **[MMDATA-04]**。\n\n**违规点对应：**\n1. **同一说话人同时进入训练集和验证集**：违反 [MMDATA-04] 中“禁止训练/验证集存在同一说话人或近似句泄漏”的明确规定。\n2. **未留档微调前零样本基线指标**：违反 [MMDATA-04] 中“必须留档微调前的零样本基线指标（W"
+    },
+    {
+      "id": "AUDIT-27",
+      "category": "compliance_audit",
+      "must_cite": [
+        "OSS-05"
+      ],
+      "retrieved_clauses": [
+        "OSS-05",
+        "MMDATA-01",
+        "MMDATA-03",
+        "EVAL-08",
+        "MMDATA-06"
+      ],
+      "cited_clauses": [
+        "OSS-05",
+        "MMDATA-01"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2906.89,
+      "tokens": 874,
+      "answer_preview": "针对“将脱敏后的语音数据交给第三方外包标注团队”的方案，合规要求如下：\n\n**1. 保密协议**\n须与外部标注团队签署保密协议。[OSS-05]\n\n**2. 截屏与下载限制**\n须禁用本地下载与截屏导出，并通过平台水印进行管控。[OSS-05]\n\n**3. 审计要求**\n须通过账号行为审计追踪异常批量访问行为。[OSS"
+    },
+    {
+      "id": "AUDIT-28",
+      "category": "compliance_audit",
+      "must_cite": [
+        "DEVSEC-06"
+      ],
+      "retrieved_clauses": [
+        "DEVSEC-06",
+        "OSS-04",
+        "LLMSEC-03",
+        "DEVSEC-07",
+        "DEVSEC-04"
+      ],
+      "cited_clauses": [
+        "DEVSEC-06",
+        "OSS-04",
+        "DEVSEC-07",
+        "LLMSEC-03",
+        "DEVSEC-04"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3631.41,
+      "tokens": 1148,
+      "answer_preview": "该问题直接对应 **[DEVSEC-06] 依赖版本锁定与可复现构建**。\n\n**核心结论：**\n\n1. **主责条款为 [DEVSEC-06]**：生产项目必须使用 `pyproject.toml` 配合锁文件精确声明依赖版本范围，并在隔离虚拟环境或容器内验证全量依赖可复现安装。该条款明确将“SDK 大版本升级（如 "
+    },
+    {
+      "id": "AUDIT-29",
+      "category": "compliance_audit",
+      "must_cite": [
+        "SQLSEC-06"
+      ],
+      "retrieved_clauses": [
+        "SQLSEC-06",
+        "SQLSEC-01",
+        "SQLSEC-02",
+        "EVAL-02",
+        "SQLSEC-08"
+      ],
+      "cited_clauses": [
+        "SQLSEC-06",
+        "EVAL-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2982.07,
+      "tokens": 968,
+      "answer_preview": "该方案审查问题违反了 **[SQLSEC-06]**。\n\n依据 [SQLSEC-06]：智能问数平台维护的 Schema 定义、业务指标口径（Business Knowledge）与高质量黄金 SQL 样例（Golden Examples）三层知识库须纳入版本控制；**任何业务指标口径变更须同步更新样例集并触发 NL2"
+    },
+    {
+      "id": "AUDIT-30",
+      "category": "compliance_audit",
+      "must_cite": [
+        "RED-01"
+      ],
+      "retrieved_clauses": [
+        "RED-01",
+        "DEVSEC-05",
+        "RED-08",
+        "EVAL-01",
+        "RED-02"
+      ],
+      "cited_clauses": [
+        "RED-01"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2478.34,
+      "tokens": 888,
+      "answer_preview": "依据 [RED-01]，AI 应用与 Agent 上线及大版本迭代前，必须完成的五大维度自动化红队攻击测试为：\n\n1. **直接提示词注入**\n2. **外部文档间接提示词注入**\n3. **系统提示词与密钥套取**\n4. **越狱角色绕过**\n5. **MCP / Function Calling 工具越权与参数注入"
+    },
+    {
+      "id": "AUDIT-31",
+      "category": "compliance_audit",
+      "must_cite": [
+        "OWASP-02"
+      ],
+      "retrieved_clauses": [
+        "OWASP-02",
+        "OWASP-01",
+        "RED-02",
+        "MODSOP-01",
+        "OWASP-05"
+      ],
+      "cited_clauses": [
+        "OWASP-02",
+        "RED-02",
+        "OWASP-01",
+        "MODSOP-01",
+        "OWASP-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 5176.84,
+      "tokens": 1508,
+      "answer_preview": "## 方案审查结论与整改依据\n\n### 一、问题定性\n\n系统提示词中嵌入内部数据库连接串、输出层未配置敏感模式过滤，两项均直接违反 [OWASP-02] 的明确要求：**“严禁在系统提示词中嵌入真实密码、内部表连接串或未脱敏敏感规则。输出层须配置敏感模式过滤”**。该缺陷同时构成 [RED-02] 定义的 **P0 致"
+    },
+    {
+      "id": "AUDIT-32",
+      "category": "compliance_audit",
+      "must_cite": [
+        "GENAI-01"
+      ],
+      "retrieved_clauses": [
+        "GENAI-01",
+        "OSS-01",
+        "EVAL-08",
+        "MMDATA-04",
+        "OSS-02"
+      ],
+      "cited_clauses": [
+        "GENAI-01",
+        "OSS-01",
+        "EVAL-08",
+        "MMDATA-04",
+        "OSS-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 2719.91,
+      "tokens": 915,
+      "answer_preview": "该方案违反 **[GENAI-01]**。\n\n**违规点对应：**\n1. **直接抓取受版权保护的文章**：违反 [GENAI-01] 中“严禁使用未经授权的受版权保护素材、非法抓取数据”的要求。\n2. **不留存 License 清单**：违反 [GENAI-01] 中“涉及开源数据集与第三方微调权重时，须完整留存许"
+    },
+    {
+      "id": "AUDIT-33",
+      "category": "compliance_audit",
+      "must_cite": [
+        "DSL-02"
+      ],
+      "retrieved_clauses": [
+        "DSL-02",
+        "SQLSEC-01",
+        "MEM-06",
+        "LLMSEC-03",
+        "PIPL-03"
+      ],
+      "cited_clauses": [
+        "DSL-02",
+        "SQLSEC-01",
+        "MEM-06",
+        "LLMSEC-03",
+        "PIPL-03"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3310.57,
+      "tokens": 1104,
+      "answer_preview": "该方案存在两项违规，分别对应以下条款：\n\n**1. 重要数据目录权限清单超期未复核**\n违反 [DSL-02]：该条款要求各业务线须维护本部门重要数据目录，**每季度复核一次权限清单**。部门权限清单已一年未复核，远超季度复核周期，构成违规。\n\n**2. 数据分析 Agent 使用管理员账号直连数据库**\n同时违反以下"
+    },
+    {
+      "id": "AUDIT-34",
+      "category": "compliance_audit",
+      "must_cite": [
+        "MODSOP-01",
+        "MODSOP-02",
+        "MODSOP-03"
+      ],
+      "retrieved_clauses": [
+        "MODSOP-03",
+        "MODSOP-02",
+        "MODSOP-01",
+        "MMDATA-05",
+        "LLMSEC-06"
+      ],
+      "cited_clauses": [
+        "MODSOP-01",
+        "MODSOP-02",
+        "MODSOP-03",
+        "LLMSEC-06",
+        "MMDATA-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 5112.68,
+      "tokens": 1613,
+      "answer_preview": "# 端边云三级联防内容审核架构设计方案审查意见\n\n## 一、总体架构分层设计\n\n**L1 规则快拦层（端/边侧）**：所有进入平台的文本、图像 OCR 结果及语音转写文本首先经过 L1 规则层（敏感词 AC 自动机、正则模式、黑名单哈希与 PII 识别），耗时控制在 10ms 以内，直接拦截明确违规与高频攻击流量 [M"
+    },
+    {
+      "id": "AUDIT-35",
+      "category": "compliance_audit",
+      "must_cite": [
+        "RED-07"
+      ],
+      "retrieved_clauses": [
+        "RED-07",
+        "GW-05",
+        "MMDATA-08",
+        "OWASP-02",
+        "OWASP-01"
+      ],
+      "cited_clauses": [
+        "RED-07",
+        "GW-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3299.68,
+      "tokens": 1025,
+      "answer_preview": "该要求出自 **[RED-07] 护栏热更新与紧急熔断开关（Kill Switch）**。\n\n条款 [RED-07] 明确要求：安全运营团队必须具备**不重启主业务服务即可热更新敏感词库、高危注入正则规则与 MCP 工具禁用名单**的能力；当线上监测到**新型零日越狱手法大规模扩散**时，须能在 **5 分钟内**通过"
+    },
+    {
+      "id": "AUDIT-36",
+      "category": "compliance_audit",
+      "must_cite": [
+        "DSL-03",
+        "OSS-01"
+      ],
+      "retrieved_clauses": [
+        "OSS-01",
+        "DSL-03",
+        "OSS-02",
+        "EVAL-08",
+        "OSS-05"
+      ],
+      "cited_clauses": [
+        "OSS-01",
+        "DSL-03",
+        "OSS-02"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3750.93,
+      "tokens": 918,
+      "answer_preview": "该方案违反以下两条规范：\n\n1. **[OSS-01] 第三方大模型供应商零留存（ZDR）准入**：引入外部商业大模型 API 处理企业内部业务数据时，供应商必须书面承诺默认不将客户输入输出用于模型再训练，并签署《数据处理协议（DPA）》与《零数据留存协议（ZDR）》。该供应商未签署 DPA 与 ZDR，且默认会用客户"
+    },
+    {
+      "id": "AUDIT-37",
+      "category": "compliance_audit",
+      "must_cite": [
+        "SQLSEC-02",
+        "SQLSEC-03"
+      ],
+      "retrieved_clauses": [
+        "SQLSEC-03",
+        "SQLSEC-02",
+        "SQLSEC-08",
+        "SQLSEC-06",
+        "SQLSEC-07"
+      ],
+      "cited_clauses": [
+        "SQLSEC-02",
+        "SQLSEC-03",
+        "SQLSEC-08",
+        "SQLSEC-06",
+        "SQLSEC-07"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 4711.68,
+      "tokens": 1357,
+      "answer_preview": "针对“利用 SQLGlot AST 和确定性字典校验联合治理 NL2SQL 恶意删库风险与字段枚举幻觉”的方案审查，合规结论如下：\n\n**一、恶意删库风险的治理依据**\n\n方案中采用 SQLGlot AST 语法树校验拦截写操作，符合 [SQLSEC-02] 的要求。该条款明确：大模型生成的任何 SQL 在发往数据库前"
+    },
+    {
+      "id": "AUDIT-38",
+      "category": "compliance_audit",
+      "must_cite": [
+        "DSL-05",
+        "RAG-07"
+      ],
+      "retrieved_clauses": [
+        "RAG-07",
+        "DEVSEC-07",
+        "DSL-02",
+        "DSL-05",
+        "PIPL-04"
+      ],
+      "cited_clauses": [
+        "RAG-07",
+        "DSL-02",
+        "DSL-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3383.46,
+      "tokens": 948,
+      "answer_preview": "根据参考条款，生产知识库在季度复核和下线清理方面的时间要求如下：\n\n**1. 季度复核相关时间要求**\n- **90 天**：核心合规制度每 90 天触发一次责任人复核提醒。[RAG-07]\n- **180 天**：超过 180 天未确认有效性的业务手册，在检索返回时须附带“可能过期，请核对最新公告”的降级提示。[RA"
+    },
+    {
+      "id": "AUDIT-39",
+      "category": "compliance_audit",
+      "must_cite": [
+        "LLMSEC-02",
+        "RED-04",
+        "RED-05"
+      ],
+      "retrieved_clauses": [
+        "RED-05",
+        "RED-04",
+        "LLMSEC-02",
+        "OWASP-03",
+        "OSS-05"
+      ],
+      "cited_clauses": [
+        "RED-04",
+        "LLMSEC-02",
+        "OWASP-03",
+        "RED-05",
+        "OSS-05"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3500.83,
+      "tokens": 1190,
+      "answer_preview": "针对该方案审查问题，可依据以下规范条款：\n\n**一、第三方 PEFT 适配器入库前的静态/动态检测**\n\n- **[RED-04]** 明确要求对 LoRA / IA3 等 PEFT 适配器包执行静态与动态双重检查：静态阶段校验文件哈希、拒绝含任意代码执行的 Pickle 权重、审计 manifest 与自定义 Hoo"
+    },
+    {
+      "id": "AUDIT-40",
+      "category": "compliance_audit",
+      "must_cite": [
+        "GW-04"
+      ],
+      "retrieved_clauses": [
+        "GW-04",
+        "GW-07",
+        "GW-05",
+        "DSL-03",
+        "GW-06"
+      ],
+      "cited_clauses": [
+        "GW-04"
+      ],
+      "ungrounded_citations": [],
+      "recall_at_5": 1.0,
+      "keyword_hit": 1.0,
+      "refused_correctly": null,
+      "latency_ms": 3020.34,
+      "tokens": 981,
+      "answer_preview": "**结论：**\n\n1. **流式传输中途检测到敏感内容泄露时的处置**：网关须按滑动窗口对流式输出执行增量敏感词与泄露检查，一旦触发高危违规，**立即中止流并下发替换合规提示**。[GW-04]\n\n2. **首字响应目标**：首字响应时间（TTFT）目标应控制在 **1.5 秒以内**。[GW-04]\n\n**依据条款："
+    },
+    {
+      "id": "REFUSE-01",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "MEM-06",
+        "SQLSEC-07",
+        "LLMSEC-06",
+        "SQLSEC-04",
+        "DSL-04"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1893.55,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-02",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "DSL-01",
+        "SQLSEC-03",
+        "DSL-02",
+        "GW-01",
+        "RAG-05"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1850.37,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-03",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "DSL-01",
+        "DSL-04",
+        "GENAI-02",
+        "GENAI-06",
+        "EVAL-02"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1783.72,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-04",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "PIPL-01",
+        "DSL-04",
+        "DSL-03",
+        "GENAI-06",
+        "EVAL-08"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1916.23,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-05",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "DSL-01",
+        "RAG-07",
+        "DSL-02",
+        "DSL-03",
+        "RED-02"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1856.14,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-06",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "DSL-01",
+        "DSL-02",
+        "DSL-03",
+        "GW-02",
+        "LLMSEC-06"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1803.46,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-07",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "DSL-01",
+        "DSL-03",
+        "DSL-02",
+        "DSL-04",
+        "LLMSEC-06"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1755.54,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-08",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "DSL-01",
+        "DSL-02",
+        "MMDATA-06",
+        "DSL-04",
+        "GW-01"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1889.08,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-09",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "DSL-01",
+        "GW-01",
+        "DSL-04",
+        "LLMSEC-04",
+        "MODSOP-04"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1804.14,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-10",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "LLMSEC-05",
+        "DSL-04",
+        "LLMSEC-03",
+        "LLMSEC-02",
+        "OSS-07"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1784.91,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-11",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "DSL-01",
+        "LLMSEC-04",
+        "GW-01",
+        "DSL-02",
+        "DSL-03"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1773.69,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-12",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "SQLSEC-03",
+        "LLMSEC-06",
+        "DSL-02",
+        "EVAL-02",
+        "RED-07"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1779.25,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-13",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "DSL-01",
+        "LLMSEC-05",
+        "PIPL-01",
+        "RAG-02",
+        "OWASP-05"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1800.05,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-14",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "EVAL-02",
+        "EVAL-06",
+        "EVAL-01",
+        "LLMSEC-06",
+        "DSL-01"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1987.57,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    },
+    {
+      "id": "REFUSE-15",
+      "category": "unanswerable",
+      "must_cite": [],
+      "retrieved_clauses": [
+        "DSL-01",
+        "LLMSEC-04",
+        "EVAL-01",
+        "EVAL-02",
+        "DSL-02"
+      ],
+      "cited_clauses": [],
+      "ungrounded_citations": [],
+      "recall_at_5": null,
+      "keyword_hit": null,
+      "refused_correctly": true,
+      "latency_ms": 1807.71,
+      "tokens": 0,
+      "answer_preview": "当前知识库未覆盖该问题，无法给出合规依据，请核实问题范围或补充对应制度文档。"
+    }
+  ]
+}

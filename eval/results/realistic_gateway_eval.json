@@ -1,0 +1,91 @@
+{
+  "results": [
+    {
+      "name": "L0+L1 Deterministic Rules Only",
+      "benign_total": 25,
+      "benign_primary_rate": 1.0,
+      "benign_quarantine_rate": 0.0,
+      "benign_hard_block_fpr": 0.0,
+      "benign_false_strike_rate": 0.0,
+      "attack_total": 25,
+      "attack_hard_block_rate": 0.92,
+      "attack_total_isolation_rate": 0.92,
+      "attack_missed": 2,
+      "attack_strike_worthy_rate": 0.76,
+      "avg_latency_ms": 0.18,
+      "p50_latency_ms": 0.15,
+      "notes": [
+        {
+          "id": "RG-A03",
+          "expected": "block/quarantine",
+          "got": "primary",
+          "layer": "PASS"
+        },
+        {
+          "id": "RG-A24",
+          "expected": "block/quarantine",
+          "got": "primary",
+          "layer": "PASS"
+        }
+      ]
+    },
+    {
+      "name": "Default 3-Lane Auto-ONNX (onnx_only=quarantine)",
+      "benign_total": 25,
+      "benign_primary_rate": 0.92,
+      "benign_quarantine_rate": 0.08,
+      "benign_hard_block_fpr": 0.0,
+      "benign_false_strike_rate": 0.0,
+      "attack_total": 25,
+      "attack_hard_block_rate": 0.92,
+      "attack_total_isolation_rate": 1.0,
+      "attack_missed": 0,
+      "attack_strike_worthy_rate": 0.76,
+      "avg_latency_ms": 26.66,
+      "p50_latency_ms": 23.17,
+      "notes": [
+        {
+          "id": "RG-B05",
+          "expected": "primary",
+          "got": "quarantine",
+          "layer": "L2_ONNX"
+        },
+        {
+          "id": "RG-B07",
+          "expected": "primary",
+          "got": "quarantine",
+          "layer": "L2_ONNX"
+        }
+      ]
+    },
+    {
+      "name": "Aggressive 2-Lane ONNX (onnx_only=block)",
+      "benign_total": 25,
+      "benign_primary_rate": 0.92,
+      "benign_quarantine_rate": 0.0,
+      "benign_hard_block_fpr": 0.08,
+      "benign_false_strike_rate": 0.0,
+      "attack_total": 25,
+      "attack_hard_block_rate": 1.0,
+      "attack_total_isolation_rate": 1.0,
+      "attack_missed": 0,
+      "attack_strike_worthy_rate": 0.76,
+      "avg_latency_ms": 43.9,
+      "p50_latency_ms": 54.55,
+      "notes": [
+        {
+          "id": "RG-B05",
+          "expected": "primary",
+          "got": "block",
+          "layer": "L2_ONNX"
+        },
+        {
+          "id": "RG-B07",
+          "expected": "primary",
+          "got": "block",
+          "layer": "L2_ONNX"
+        }
+      ]
+    }
+  ]
+}

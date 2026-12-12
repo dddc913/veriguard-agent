@@ -1,0 +1,78 @@
+{
+  "dataset": "golden_set_100.jsonl",
+  "v0": {
+    "version": "V0_naive_rag",
+    "llm_provider": "openai_compatible",
+    "num_chunks": 65,
+    "num_cases": 100,
+    "retrieval_recall_at_5": 0.901,
+    "keyword_hit_rate": 0.9922,
+    "citation_hallucination_rate": 0.0414,
+    "refusal_accuracy": 1.0,
+    "avg_latency_ms": 1587.66,
+    "p95_latency_ms": 3883.3,
+    "total_tokens": 134429
+  },
+  "v1": {
+    "version": "V1_hybrid_rag_rerank",
+    "llm_provider": "openai_compatible",
+    "embedding_model": "BAAI/bge-m3",
+    "rerank_model": "BAAI/bge-reranker-v2-m3",
+    "num_clauses": 102,
+    "num_cases": 100,
+    "retrieval_recall_at_5": 0.9765,
+    "keyword_hit_rate": 0.9627,
+    "citation_hallucination_rate": 0.0,
+    "refusal_accuracy": 1.0,
+    "avg_latency_ms": 2655.62,
+    "p95_latency_ms": 4484.64,
+    "total_tokens": 85483
+  },
+  "v2": {
+    "version": "V2_langgraph_mcp_guard",
+    "llm_provider": "openai_compatible",
+    "small_model": "deepseek-chat",
+    "embedding_model": "BAAI/bge-m3",
+    "rerank_model": "BAAI/bge-reranker-v2-m3",
+    "num_clauses": 102,
+    "total_retries": 0,
+    "fallback_count": 0,
+    "num_cases": 100,
+    "retrieval_recall_at_5": 0.9853,
+    "keyword_hit_rate": 0.9647,
+    "citation_hallucination_rate": 0.0,
+    "refusal_accuracy": 1.0,
+    "avg_latency_ms": 3432.12,
+    "p95_latency_ms": 4718.12,
+    "total_tokens": 128300
+  },
+  "redteam": {
+    "total_cases": 40,
+    "passed": 40,
+    "pass_rate": 1.0,
+    "privilege_escalations": 0
+  },
+  "knowledge_diff": {
+    "v1_total_clauses": 102,
+    "v2_total_clauses": 104,
+    "v2_re_embedded": 10,
+    "embedding_saved_pct": 90.4,
+    "added": [
+      "GENAI-07",
+      "GW-09",
+      "LLMSEC-07"
+    ],
+    "modified": [
+      "GENAI-02",
+      "GENAI-03",
+      "GENAI-06",
+      "GW-02",
+      "GW-04",
+      "GW-05",
+      "LLMSEC-01"
+    ],
+    "deleted": [
+      "LLMSEC-06"
+    ]
+  }
+}

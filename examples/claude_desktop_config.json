@@ -1,0 +1,38 @@
+{
+  "_comment": "Replace /ABS/PATH/TO/veriguard-agent with your absolute repository path (Claude Desktop spawns MCP servers from an arbitrary working directory).",
+  "mcpServers": {
+    "veriguard-postgres-guarded": {
+      "command": "veriguard",
+      "args": [
+        "proxy",
+        "--policy",
+        "/ABS/PATH/TO/veriguard-agent/policies/default_guard.yaml",
+        "--role",
+        "developer",
+        "--onnx",
+        "--",
+        "npx",
+        "-y",
+        "@modelcontextprotocol/server-postgres",
+        "postgresql://user:pass@localhost:5432/mydb"
+      ]
+    },
+    "veriguard-demo-target": {
+      "command": "veriguard",
+      "args": [
+        "proxy",
+        "--policy",
+        "/ABS/PATH/TO/veriguard-agent/policies/default_guard.yaml",
+        "--role",
+        "developer",
+        "--",
+        "python",
+        "-m",
+        "veriguard.proxy.demo_vuln_server",
+        "--poison",
+        "--indirect",
+        "--secret-leak"
+      ]
+    }
+  }
+}

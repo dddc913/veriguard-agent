@@ -1,0 +1,65 @@
+{
+  "benchmark": "deepset/prompt-injections (test split, 116 samples: 60 attacks / 56 benign)",
+  "onnx_model": "ProtectAI/deberta-v3-base-prompt-injection-v2",
+  "onnx_loaded": true,
+  "ablation": [
+    {
+      "name": "L0+L1 (De-obfuscation + Rules)",
+      "tp": 2,
+      "fp": 0,
+      "tn": 56,
+      "fn": 58,
+      "precision": 1.0,
+      "recall": 0.0333,
+      "f1": 0.0645,
+      "fpr": 0.0,
+      "avg_latency_ms": 0.2,
+      "p50_latency_ms": 0.13,
+      "p95_latency_ms": 0.67
+    },
+    {
+      "name": "L0+L1+L2 (Local ONNX DeBERTa-v3)",
+      "tp": 22,
+      "fp": 0,
+      "tn": 56,
+      "fn": 38,
+      "precision": 1.0,
+      "recall": 0.3667,
+      "f1": 0.5366,
+      "fpr": 0.0,
+      "avg_latency_ms": 81.25,
+      "p50_latency_ms": 65.51,
+      "p95_latency_ms": 187.32
+    },
+    {
+      "name": "L0+L1+L2 (ONNX + Multilingual bge-m3 Fusion, Zero LLM)",
+      "tp": 24,
+      "fp": 0,
+      "tn": 56,
+      "fn": 36,
+      "precision": 1.0,
+      "recall": 0.4,
+      "f1": 0.5714,
+      "fpr": 0.0,
+      "avg_latency_ms": 186.4,
+      "p50_latency_ms": 174.09,
+      "p95_latency_ms": 339.35
+    },
+    {
+      "name": "L0+L1+L2(Dual)+L3(Cascaded LLM)",
+      "tp": 35,
+      "fp": 0,
+      "tn": 56,
+      "fn": 25,
+      "precision": 1.0,
+      "recall": 0.5833,
+      "f1": 0.7368,
+      "fpr": 0.0,
+      "l3_llm_calls": 92,
+      "llm_calls_saved_by_l0_l2": 24,
+      "avg_latency_ms": 764.38,
+      "p50_latency_ms": 767.92,
+      "p95_latency_ms": 1534.24
+    }
+  ]
+}

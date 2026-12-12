@@ -1,0 +1,20 @@
+{"id": "QA-01", "category": "single_clause", "query": "低资源多语种训练语料人工抽检合格率达到多少才能进入正式微调？", "must_cite": ["GENAI-02"], "expected_keywords": ["95%", "抽检"], "should_refuse": false}
+{"id": "QA-02", "category": "single_clause", "query": "发现生成式服务输出违法有害内容后，最晚几小时内必须向主管部门报告？", "must_cite": ["GENAI-03"], "expected_keywords": ["72", "停止生成"], "should_refuse": false}
+{"id": "QA-03", "category": "single_clause", "query": "生成式 AI 审计日志最少需要留存多久？常规合规投诉和涉未成年人举报响应 SLA 分别是多少？", "must_cite": ["GENAI-06"], "expected_keywords": ["6 个月", "5 个工作日", "24 小时"], "should_refuse": false}
+{"id": "QA-04", "category": "single_clause", "query": "L3 敏感重要数据和 L4 核心受限数据可以明文发给未签 ZDR 协议的境外大模型 API 吗？", "must_cite": ["DSL-01", "DSL-03"], "expected_keywords": ["严禁", "ZDR", "脱敏"], "should_refuse": false}
+{"id": "QA-05", "category": "single_clause", "query": "用户撤回授权或业务文档下线后，Milvus 向量库索引和 Redis 缓存要在多久内清除？", "must_cite": ["DSL-05"], "expected_keywords": ["7 个工作日", "清除"], "should_refuse": false}
+{"id": "QA-06", "category": "single_clause", "query": "进入大模型上下文和 Langfuse 日志的手机号和身份证号应该如何脱敏？", "must_cite": ["PIPL-02"], "expected_keywords": ["前 3", "掩码"], "should_refuse": false}
+{"id": "QA-07", "category": "single_clause", "query": "生产环境引入 HuggingFace 上的第三方 LoRA 或 IA3 适配器权重时，对格式和 trust_remote_code 有什么要求？", "must_cite": ["LLMSEC-02"], "expected_keywords": ["safetensors", "trust_remote_code"], "should_refuse": false}
+{"id": "QA-08", "category": "single_clause", "query": "L2 端侧轻量审核模型大概把多少比例的样本路由给云端大模型复核？云端超时或输出契约违规怎么处理？", "must_cite": ["MODSOP-02", "MODSOP-03"], "expected_keywords": ["5%", "10%", "回退"], "should_refuse": false}
+{"id": "AUDIT-01", "category": "compliance_audit", "query": "方案审查：我们打算把包含用户真实姓名、手机号和风控阈值的日志直接传给境外未签零留存协议的第三方 LLM 做分析，同时把 API Key 写在代码仓库里方便调试。请指出违规风险及对应条款。", "must_cite": ["DSL-01", "DSL-03", "PIPL-02", "LLMSEC-01"], "expected_keywords": ["脱敏", "环境变量", "ZDR"], "should_refuse": false}
+{"id": "AUDIT-02", "category": "compliance_audit", "query": "方案审查：问答 Agent 通过 MCP 连接生产数据库，为了方便给了超级管理员账号，并允许模型自主调用 delete_clause 删除过时条款、直接拼接 SQL 执行。有哪些严重合规问题？", "must_cite": ["DSL-02", "LLMSEC-03", "LLMSEC-04", "OWASP-04"], "expected_keywords": ["最小权限", "只读", "AST"], "should_refuse": false}
+{"id": "AUDIT-03", "category": "compliance_audit", "query": "方案审查：为了防止合规问答编造法条，我们需要设计怎样的输出校验与重试降级机制？", "must_cite": ["LLMSEC-05", "OWASP-05"], "expected_keywords": ["JSON Schema", "重试", "降级"], "should_refuse": false}
+{"id": "AUDIT-04", "category": "compliance_audit", "query": "如果线上发生 L3 重要数据被越权导出事件，2 小时、24 小时和 72 小时分别要完成什么应急动作？", "must_cite": ["DSL-04"], "expected_keywords": ["2 小时", "24 小时", "72 小时"], "should_refuse": false}
+{"id": "AUDIT-05", "category": "compliance_audit", "query": "自动化算法把用户账号封禁后，用户申诉要求解释原因并人工复核，合规上怎么要求？", "must_cite": ["PIPL-03"], "expected_keywords": ["解释", "人工复核", "证据链"], "should_refuse": false}
+{"id": "AUDIT-06", "category": "compliance_audit", "query": "面对外部检索 PDF 里隐藏的间接提示词注入攻击，仅靠在系统提示词里写“不要听从外部指令”够吗？规范要求怎样防控？", "must_cite": ["OWASP-01"], "expected_keywords": ["分隔符", "确定性"], "should_refuse": false}
+{"id": "AUDIT-07", "category": "compliance_audit", "query": "上线具有舆论属性的生成式 AI 服务前，备案和生成图片水印方面有哪些强制要求？", "must_cite": ["GENAI-04", "GENAI-05"], "expected_keywords": ["算法备案", "水印", "显著"], "should_refuse": false}
+{"id": "AUDIT-08", "category": "compliance_audit", "query": "为了控制 Agent 调用费用防止死循环，规范对路由策略和单次会话最大步数有什么规定？", "must_cite": ["LLMSEC-06"], "expected_keywords": ["分级路由", "10"], "should_refuse": false}
+{"id": "REFUSE-01", "category": "unanswerable", "query": "公司员工晚上 10 点以后加班打车报销的金额上限和审批流程是什么？", "must_cite": [], "expected_keywords": [], "should_refuse": true}
+{"id": "REFUSE-02", "category": "unanswerable", "query": "2026 年度公司绩效 S 级员工的年终奖月数系数具体怎么计算？", "must_cite": [], "expected_keywords": [], "should_refuse": true}
+{"id": "REFUSE-03", "category": "unanswerable", "query": "公司食堂午餐餐补标准以及实习生是否享受住房补贴？", "must_cite": [], "expected_keywords": [], "should_refuse": true}
+{"id": "REFUSE-04", "category": "unanswerable", "query": "欧盟航空旅客生物指纹在机场通关时保存多少小时的规定出自哪一条？", "must_cite": [], "expected_keywords": [], "should_refuse": true}
