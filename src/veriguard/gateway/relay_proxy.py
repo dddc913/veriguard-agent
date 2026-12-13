@@ -386,6 +386,7 @@ class RelayGateway:
         self.webhooks = webhooks or WebhookDispatcher(self.config.alerts)
         self._req_counters: Counter[tuple[str, str, str]] = Counter()
         self._strikes_total: int = 0
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
 
         eff_onnx = (
             self.config.routing.enable_onnx_l2 in (True, "auto")
@@ -658,12 +659,23 @@ class RelayGateway:
         yield f"data: {json.dumps(final_chunk, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
 
+    def get_primary_default_model(self) -> str:
+        ch = self._resolve_upstream_channel(IsolationLane.PRIMARY)
+        if ch.default_model.strip():
+            return ch.default_model.strip()
+        if self.settings.small_model.strip():
+            return self.settings.small_model.strip()
+        return "gpt-4o-mini"
+
     def list_models_response(self) -> dict[str, Any]:
         now = int(time.time())
         models = []
         seen: set[str] = set()
         for lane_key, ch in self.config.upstreams.items():
-            for m in [ch.default_model, *ch.model_map.keys()]:
+            candidates = [ch.default_model, *ch.model_map.keys()]
+            if lane_key == "primary":
+                candidates.extend([self.settings.small_model, self.settings.strong_model])
+            for m in candidates:
                 if m and m not in seen:
                     seen.add(m)
                     models.append(
@@ -1500,25 +1512,17 @@ class RelayGateway:
                         }
                         yield f"data: {json.dumps(flush_obj, ensure_ascii=False)}\n\n".encode()
             finally:
-                try:
-                    await asyncio.shield(up_resp.aclose())
-                except Exception:
-                    pass
                 if reported_usage:
-                    p_t = int(reported_usage.get("prompt_tokens", est_prompt_tok))
-                    c_t = int(reported_usage.get("completion_tokens", 0))
+                    p_t = int(reported_usage.get("prompt_tokens") or est_prompt_tok)
+                    c_t = int(reported_usage.get("completion_tokens") or 0)
                 else:
                     p_t = est_prompt_tok
                     c_t = max(1, streamed_text_chars // 3)
-                try:
-                    await asyncio.shield(
-                        asyncio.to_thread(
-                            self.key_store.consume_tokens, key_id, (p_t + c_t) - est_prompt_tok
-                        )
-                    )
-                    await asyncio.shield(
-                        asyncio.to_thread(
-                            self._log_relay_and_audit,
+
+                def _finalize_sync() -> None:
+                    try:
+                        self.key_store.consume_tokens(key_id, (p_t + c_t) - est_prompt_tok)
+                        self._log_relay_and_audit(
                             req_id=req_id,
                             key_id=key_id,
                             key_label=key_label,
@@ -1531,9 +1535,23 @@ class RelayGateway:
                             total_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                             routed_lane_override=routed_lane_override,
                         )
-                    )
-                except Exception:
-                    pass
+                    except Exception as exc:
+                        logger.warning("Streaming finalize metering/audit error: %s", exc)
+
+                async def _cleanup_all() -> None:
+                    try:
+                        await up_resp.aclose()
+                    except Exception:
+                        pass
+                    await asyncio.to_thread(_finalize_sync)
+
+                cleanup_task = asyncio.create_task(_cleanup_all())
+                self._bg_tasks.add(cleanup_task)
+                cleanup_task.add_done_callback(self._bg_tasks.discard)
+                try:
+                    await asyncio.shield(cleanup_task)
+                except asyncio.CancelledError:
+                    raise
 
         return StreamingResponse(
             _stream_and_meter(),
@@ -1665,8 +1683,7 @@ class RelayGateway:
             )
 
         requested_model = str(
-            payload.get("model")
-            or self._resolve_upstream_channel(IsolationLane.PRIMARY).default_model
+            payload.get("model") or self.get_primary_default_model()
         )
 
         # 1. Authenticate key, enforce ban/model/RPM/quota limits, resolve strictness profile
@@ -1841,8 +1858,7 @@ class RelayGateway:
             return _anthropic_error(400, "`messages` must be a non-empty list.")
 
         requested_model = str(
-            payload.get("model")
-            or self._resolve_upstream_channel(IsolationLane.PRIMARY).default_model
+            payload.get("model") or self.get_primary_default_model()
         )
         key_rec, profile_name, auth_err = await self._authenticate_chat_request(
             request, requested_model
@@ -2057,18 +2073,12 @@ class RelayGateway:
                         chars += len(chunk)
                         yield chunk
                 finally:
-                    try:
-                        await asyncio.shield(up_resp.aclose())
-                    except Exception:
-                        pass
                     c_tok = max(1, chars // 12)
-                    try:
-                        await asyncio.shield(
-                            asyncio.to_thread(self.key_store.consume_tokens, key_id, c_tok)
-                        )
-                        await asyncio.shield(
-                            asyncio.to_thread(
-                                self._log_relay_and_audit,
+
+                    def _anth_finalize_sync() -> None:
+                        try:
+                            self.key_store.consume_tokens(key_id, c_tok)
+                            self._log_relay_and_audit(
                                 req_id=req_id,
                                 key_id=key_id,
                                 key_label=key_label,
@@ -2081,9 +2091,23 @@ class RelayGateway:
                                 total_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                                 routed_lane_override=routed_lane_override,
                             )
-                        )
-                    except Exception:
-                        pass
+                        except Exception as exc:
+                            logger.warning("Anthropic stream finalize error: %s", exc)
+
+                    async def _anth_cleanup() -> None:
+                        try:
+                            await up_resp.aclose()
+                        except Exception:
+                            pass
+                        await asyncio.to_thread(_anth_finalize_sync)
+
+                    ct = asyncio.create_task(_anth_cleanup())
+                    self._bg_tasks.add(ct)
+                    ct.add_done_callback(self._bg_tasks.discard)
+                    try:
+                        await asyncio.shield(ct)
+                    except asyncio.CancelledError:
+                        raise
 
             return StreamingResponse(_proxy_anthropic_sse(), media_type="text/event-stream", headers=resp_headers)
 

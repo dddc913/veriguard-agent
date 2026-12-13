@@ -42,7 +42,7 @@ upstreams:
     provider: "env_or_sandbox"  # openai_compatible | mock_sandbox | env_or_sandbox
     base_url: ""                # Empty = use LLM_BASE_URL from .env when provider != mock_sandbox
     api_key_env: "LLM_API_KEY"
-    default_model: "deepseek-ai/DeepSeek-V3"
+    default_model: ""           # Empty = use SMALL_MODEL from .env (e.g. deepseek-chat / gpt-4o-mini)
     timeout_seconds: 60.0
     supports_stream_options: false
     fallback_to_default_model: false

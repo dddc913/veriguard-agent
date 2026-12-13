@@ -95,6 +95,7 @@
         <h2>实测 /v1/chat/completions 三通道隔离与累犯自动封 Key</h2>
         <div class="row" style="margin-top:0">
           <div style="flex:2"><label class="hint">下游虚拟 API Key（或右侧一键签发）</label><input id="rlKey" class="mono" placeholder="vg-live-..." /></div>
+          <div style="flex:1"><label class="hint">请求模型</label><input id="rlModel" class="mono" value="deepseek-chat" placeholder="deepseek-chat / gpt-4o-mini" /></div>
           <div style="flex:1"><label class="hint">策略档位（签发/旁路用）</label>
             <select id="rlProfile"><option value="strict">strict (Claude/OpenAI)</option><option value="standard">standard (DeepSeek)</option><option value="permissive">permissive (自托管)</option></select>
           </div>
@@ -297,11 +298,14 @@ function switchTab(id, btn){
 
 async function loadHealth(){
   const d = await (await fetch('/health')).json();
+  const mInput = document.getElementById('rlModel');
+  if(mInput && d.primary_default_model) mInput.value = d.primary_default_model;
+  const upMode = d.primary_upstream_mode === 'live_http' ? 'LIVE' : 'SANDBOX';
   document.getElementById('healthBar').innerHTML = `
     <span class="chip">Mode: <b>${esc((d.gateway_mode||'enforce').toUpperCase())}</b></span>
+    <span class="chip">Upstream: <b>${esc(upMode)} (${esc(d.primary_default_model||'-')})</b></span>
     <span class="chip">ONNX L2: <b>${d.onnx_guard_loaded ? 'READY' : 'RULES-ONLY'}</b></span>
     <span class="chip">Safety: <b>${esc(d.safety_classifier_provider || 'none')}</b></span>
-    <span class="chip">Webhooks: <b>${esc(d.alert_webhooks ?? 0)}</b></span>
     <a class="chip" href="/metrics" target="_blank" style="text-decoration:none">/metrics</a>
   `;
 }
@@ -328,7 +332,7 @@ async function sendRelayChat(){
   try {
     const r = await fetch('/v1/chat/completions', {
       method:'POST', headers,
-      body: JSON.stringify({model:'gpt-4o-mini', messages:[{role:'user', content: document.getElementById('rlPrompt').value}]})
+      body: JSON.stringify({model: (document.getElementById('rlModel').value.trim() || 'deepseek-chat'), messages:[{role:'user', content: document.getElementById('rlPrompt').value}]})
     });
     const lane = r.headers.get('x-veriguard-lane') || (r.ok ? 'primary' : 'blocked');
     const upstream = r.headers.get('x-veriguard-upstream') || 'local_blocked';

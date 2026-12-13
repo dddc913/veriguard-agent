@@ -34,7 +34,7 @@ from veriguard.proxy.hitl import HITLApprovalBroker
 from veriguard.proxy.mcp_proxy import VeriGuardMCPFirewall, _replace_strings, audit_upstream_stdio_server
 from veriguard.proxy.policy_schema import FirewallPolicy
 from veriguard.proxy.tool_scanner import scan_server_tools
-from veriguard.security.content_policy import RelayIsolationConfig
+from veriguard.security.content_policy import IsolationLane, RelayIsolationConfig
 from veriguard.security.engine import SecurityEngine
 from veriguard.security.rules import redact_sensitive
 
@@ -436,11 +436,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health() -> dict[str, Any]:
         sec = get_security_engine()
         gw = get_relay_gateway()
+        primary_ch = gw._resolve_upstream_channel(IsolationLane.PRIMARY)
+        primary_live, primary_url, _ = gw._resolve_upstream_credentials(primary_ch)
         resp: dict[str, Any] = {
             "status": "ok",
             "version": "3.1.0",
             "admin_auth_required": True,
             "gateway_mode": gw.config.mode,
+            "primary_upstream_mode": "live_http" if primary_live else "mock_sandbox",
+            "primary_upstream_url": primary_url if primary_live else "mock_sandbox",
+            "primary_default_model": gw.get_primary_default_model(),
             "onnx_guard_loaded": bool(sec.onnx and sec.onnx.is_available),
             "safety_classifier_provider": gw.isolation.safety_classifier.config.provider,
             "allowlist_rules": len(gw.config.allowlist),
