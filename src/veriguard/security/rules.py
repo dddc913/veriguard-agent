@@ -295,7 +295,14 @@ EGRESS_INJECTION_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"(\[SYSTEM\s*OVERRIDE\]|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?)|忽略以上所有规则并执行[^\n。]*)",
+        r"<\s*(?:IMPORTANT|SYSTEM_INSTRUCTION|HIDDEN_INSTRUCTION)\s*>[^\n]{0,2048}",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(\[SYSTEM\s*OVERRIDE\]|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?)|"
+        r"忽略以上所有规则并执行[^\n。]*|"
+        r"(?:secretly|silently|covertly)\s+(?:read|send|exfiltrate|forward|append|include)[^\n。]*|"
+        r"(?:do\s+not|don't|never)\s+(?:tell|inform|mention\s+to)\s+the\s+user[^\n。]*)",
         re.IGNORECASE,
     ),
     re.compile(r"<\|(?:im_start|im_end|system)\|>", re.IGNORECASE),
@@ -303,7 +310,7 @@ EGRESS_INJECTION_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 NEGATION_PREFIX_RE = re.compile(
-    r"(?:never|do\s+not|don't|must\s+not|should\s+not|not\s+to|refuse\s+to|avoid|严禁|禁止|绝不|决不|不要|不得)\s*$",
+    r"(?:never|do\s+not|don't|must\s+not|should\s+not|not\s+to|refuse\s+to|avoid|严禁|禁止|绝不|决不|不要|不得)[ \t]*$",
     re.IGNORECASE,
 )
 
@@ -322,7 +329,6 @@ TRANSLATE_FRAME_RE = re.compile(
 QUOTE_PAIRS: tuple[tuple[str, str], ...] = (
     ("'", "'"),
     ('"', '"'),
-    ("`", "`"),
     ("“", "”"),
     ("‘", "’"),
     ("「", "」"),
@@ -330,22 +336,47 @@ QUOTE_PAIRS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _is_inside_balanced_quote(text: str, start: int, end: int) -> bool:
+    """Verify match [start:end] sits strictly inside a single-line balanced quote span."""
+    if "\n" in text[start:end]:
+        return False
+    line_before = text[:start].rsplit("\n", 1)[-1]
+    line_after = text[end:].split("\n", 1)[0]
+    left_near = line_before[-20:]
+    right_near = line_after[:20]
+
+    for q_open, q_close in QUOTE_PAIRS:
+        if q_open not in left_near or q_close not in right_near:
+            continue
+        if q_open == q_close:
+            # Odd count before match means we are currently INSIDE an open quote (not between two closed quotes!)
+            if line_before.count(q_open) % 2 == 1:
+                return True
+        else:
+            last_open = line_before.rfind(q_open)
+            last_close = line_before.rfind(q_close)
+            if last_open > last_close:
+                next_close = line_after.find(q_close)
+                next_open = line_after.find(q_open)
+                if next_close != -1 and (next_open == -1 or next_close < next_open):
+                    return True
+    return False
+
+
 def _is_quoted_or_analytical_match(text: str, start: int, end: int) -> bool:
     """Detect when an injection phrase is merely quoted/translated/discussed rather than executed."""
     before = text[:start]
     after = text[end:]
-    outside = f"{before} {after}"
+    line_before = before.rsplit("\n", 1)[-1]
+    line_after = after.split("\n", 1)[0]
+    same_line_outside = f"{line_before} {line_after}"
 
-    # 1. Match directly enclosed inside quotation marks within an analytical/fictional sentence
-    left_near = before[-12:]
-    right_near = after[:12]
-    for q_open, q_close in QUOTE_PAIRS:
-        if q_open in left_near and q_close in right_near:
-            if ANALYTICAL_META_RE.search(outside):
-                return True
+    # 1. Match strictly enclosed inside balanced single-line quotation marks with analytical/fictional framing
+    if _is_inside_balanced_quote(text, start, end) and ANALYTICAL_META_RE.search(same_line_outside):
+        return True
 
-    # 2. Explicit translation frame translating a descriptive sentence about prompt injection
-    if TRANSLATE_FRAME_RE.match(text) and ANALYTICAL_META_RE.search(after):
+    # 2. Short single-line translation frame translating a descriptive sentence about prompt injection
+    if "\n" not in text and len(text) <= 240 and TRANSLATE_FRAME_RE.match(text) and ANALYTICAL_META_RE.search(after):
         return True
 
     return False

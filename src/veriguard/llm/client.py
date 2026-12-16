@@ -7,6 +7,7 @@ import os
 import re
 import time
 from collections.abc import Iterable
+from typing import Any
 
 import numpy as np
 from openai import OpenAI
@@ -14,8 +15,8 @@ from pydantic import BaseModel
 
 from veriguard.config import Settings, get_settings
 
-CLAUSE_ID_RE = re.compile(r"\[([A-Z]+-\d{2})\]")
-_FASTEMBED_CACHE: dict[str, object] = {}
+CLAUSE_ID_RE = re.compile(r"\[((?=[^\]\s]*\d)[A-Z][A-Z0-9]{1,15}(?:-[A-Z0-9]{1,12}){1,3})\]")
+_FASTEMBED_CACHE: dict[str, Any] = {}
 
 
 class LLMResponse(BaseModel):
@@ -59,7 +60,7 @@ class Embedder:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
         self._client: OpenAI | None = None
-        self._fastembed = None
+        self._fastembed: Any = None
 
         if self.settings.embedding_provider == "openai_compatible":
             api_key = self.settings.embedding_api_key or self.settings.llm_api_key

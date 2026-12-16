@@ -297,7 +297,11 @@ class PersistentAuditStore:
         now = datetime.now(UTC).isoformat()
         schema_json = json.dumps(input_schema or {}, sort_keys=True, ensure_ascii=False)
 
-        with self._connect() as conn:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT fingerprint, description FROM mcp_tool_fingerprints WHERE server_id = ? AND tool_name = ?",
                 (server_id, tool_name),
@@ -311,6 +315,7 @@ class PersistentAuditStore:
                     """,
                     (server_id, tool_name, fp, description, schema_json, now, now),
                 )
+                conn.execute("COMMIT")
                 return ToolFingerprintStatus(
                     server_id=server_id,
                     tool_name=tool_name,
@@ -324,6 +329,7 @@ class PersistentAuditStore:
                     "UPDATE mcp_tool_fingerprints SET last_seen_at = ? WHERE server_id = ? AND tool_name = ?",
                     (now, server_id, tool_name),
                 )
+                conn.execute("COMMIT")
                 return ToolFingerprintStatus(
                     server_id=server_id,
                     tool_name=tool_name,
@@ -338,6 +344,7 @@ class PersistentAuditStore:
                 "UPDATE mcp_tool_fingerprints SET rug_pull_flagged = 1, last_seen_at = ? WHERE server_id = ? AND tool_name = ?",
                 (now, server_id, tool_name),
             )
+            conn.execute("COMMIT")
             return ToolFingerprintStatus(
                 server_id=server_id,
                 tool_name=tool_name,
@@ -347,6 +354,12 @@ class PersistentAuditStore:
                 previous_description=row["description"],
                 current_description=description,
             )
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
 
     def mark_tool_poisoned(self, server_id: str, tool_name: str, poisoned: bool = True) -> None:
         with self._connect() as conn:

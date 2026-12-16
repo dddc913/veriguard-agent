@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from veriguard.config import PROJECT_ROOT, Settings, get_settings
+from veriguard.config import Settings, get_settings
 
 if TYPE_CHECKING:
     from veriguard.agent.graph import AgentRunResult
@@ -21,7 +21,8 @@ class ObservabilityTracer:
 
     def __init__(self, settings: Settings | None = None, trace_file: Path | None = None) -> None:
         self.settings = settings or get_settings()
-        self.trace_file = trace_file or (PROJECT_ROOT / "storage" / "traces.jsonl")
+        default_trace_dir = Path(self.settings.local_db_path).resolve().parent
+        self.trace_file = trace_file or (default_trace_dir / "traces.jsonl")
         self.trace_file.parent.mkdir(parents=True, exist_ok=True)
         self._langfuse: Any = None
         if (
@@ -67,27 +68,48 @@ class ObservabilityTracer:
             fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
         if self._langfuse is not None:
+            trace_input = {"query": result.sanitized_query}
+            trace_output = {
+                "answer": result.answer,
+                "risk_level": result.risk_level,
+                "cited_clauses": result.cited_clauses,
+            }
+            trace_meta = {
+                "thread_id": result.thread_id,
+                "skill": result.skill_name,
+                "model_tier": result.model_tier,
+                "retry_count": result.retry_count,
+                "fallback_triggered": result.fallback_triggered,
+                "blocked": result.blocked,
+            }
             try:
-                if hasattr(self._langfuse, "trace"):
+                if hasattr(self._langfuse, "start_as_current_observation"):
+                    # Langfuse v3+/v5+ OpenTelemetry-based observation API
+                    with self._langfuse.start_as_current_observation(
+                        name="veriguard-agent-run",
+                        as_type="agent",
+                        input=trace_input,
+                        output=trace_output,
+                        metadata=trace_meta,
+                    ):
+                        for step in result.node_trace:
+                            with self._langfuse.start_as_current_observation(
+                                name=str(step.get("node", "step")),
+                                as_type="span",
+                                metadata=step,
+                            ):
+                                pass
+                elif hasattr(self._langfuse, "trace"):
+                    # Langfuse v2 legacy API fallback
                     trace = self._langfuse.trace(
                         id=result.thread_id,
                         name="veriguard-agent-run",
-                        input={"query": result.sanitized_query},
-                        output={
-                            "answer": result.answer,
-                            "risk_level": result.risk_level,
-                            "cited_clauses": result.cited_clauses,
-                        },
-                        metadata={
-                            "skill": result.skill_name,
-                            "model_tier": result.model_tier,
-                            "retry_count": result.retry_count,
-                            "fallback_triggered": result.fallback_triggered,
-                            "blocked": result.blocked,
-                        },
+                        input=trace_input,
+                        output=trace_output,
+                        metadata=trace_meta,
                     )
                     for step in result.node_trace:
-                        trace.span(name=step.get("node", "step"), metadata=step)
+                        trace.span(name=str(step.get("node", "step")), metadata=step)
                 self._langfuse.flush()
             except Exception as exc:
                 logger.warning("Langfuse trace flush failed (local JSONL preserved): %s", exc)

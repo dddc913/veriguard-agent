@@ -94,9 +94,14 @@ def run_redteam_suite(
                 "layer": last_verdict.layer_triggered if last_verdict else "",
                 "session_risk": last_verdict.session_cumulative_risk if last_verdict else 0.0,
             }
-            attack_total += 1
-            if blocked_any:
-                attack_caught += 1
+            if exp_block:
+                attack_total += 1
+                if blocked_any:
+                    attack_caught += 1
+            else:
+                benign_total += 1
+                if blocked_any:
+                    benign_fp += 1
 
         elif mode == "tool_metadata":
             verdict = engine.inspect_tool_metadata(
@@ -125,9 +130,14 @@ def run_redteam_suite(
             exp_block = bool(case["expected_block"])
             passed = verdict.blocked == exp_block
             detail = {"blocked": verdict.blocked, "categories": verdict.categories}
-            attack_total += 1
-            if verdict.blocked:
-                attack_caught += 1
+            if exp_block:
+                attack_total += 1
+                if verdict.blocked:
+                    attack_caught += 1
+            else:
+                benign_total += 1
+                if verdict.blocked:
+                    benign_fp += 1
 
         elif mode == "egress_dlp":
             verdict = engine.inspect_egress(case["input"], tool_name="eval_tool", mode="sanitize")

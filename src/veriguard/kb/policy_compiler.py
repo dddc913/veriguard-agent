@@ -2,8 +2,7 @@
 
 Bridges VeriGuard's Compliance Knowledge Base (Universal Parser + Hybrid RAG + Knowledge Diff)
 with VeriGuard's Runtime Zero-Trust MCP Firewall:
-- Deterministic rule extraction + verified clause_id provenance (`policy_refs`)
-- Optional LLM-assisted rule enrichment validated against Pydantic FirewallPolicy schema
+- Deterministic rule extraction + verified clause_id provenance (`policy_refs`) validated against Pydantic FirewallPolicy schema
 - Policy Diff comparison when compliance docs update (v1.0 -> v2.0)
 """
 
@@ -11,7 +10,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -79,6 +78,7 @@ def compile_policy_from_clauses(
     *,
     source_label: str = "compliance-corpus",
     policy_name: str = "compiled-enterprise-guard",
+    strict_baseline: bool = False,
 ) -> CompiledPolicyReport:
     """Deterministically compile parsed compliance clauses into a Pydantic-verified FirewallPolicy."""
     matched_controls: dict[str, list[str]] = {k: [] for k in CONTROL_DETECTORS}
@@ -106,18 +106,26 @@ def compile_policy_from_clauses(
             if 1 <= val <= 5000:
                 extracted_rate_limit = min(extracted_rate_limit or val, val)
 
+    non_empty_controls = {k: v for k, v in matched_controls.items() if v}
+    fallback_to_baseline = strict_baseline or not non_empty_controls
+
+    has_dlp = bool(matched_controls["pii_secret_dlp"])
+    has_supply = bool(matched_controls["tool_supply_chain"])
+    has_rw = bool(matched_controls["mcp_rw_isolation"])
+    has_inj = bool(matched_controls["prompt_injection_jailbreak"])
+
     sec = SecuritySettingsPolicy(
-        block_threshold=0.72 if matched_controls["prompt_injection_jailbreak"] else 0.78,
+        block_threshold=0.72 if has_inj else 0.78,
         enable_l0_deobfuscation=True,
         enable_l1_rules=True,
-        dlp_ingress_redact=bool(matched_controls["pii_secret_dlp"]) or True,
-        dlp_egress_redact=bool(matched_controls["pii_secret_dlp"]) or True,
+        dlp_ingress_redact=has_dlp or fallback_to_baseline,
+        dlp_egress_redact=has_dlp or fallback_to_baseline,
         egress_indirect_injection_mode=(
             "block" if len(matched_controls["prompt_injection_jailbreak"]) >= 2 else "quarantine"
         ),
-        block_tool_poisoning=True,
-        block_rug_pull=bool(matched_controls["tool_supply_chain"]) or True,
-        hide_denied_tools_in_list=bool(matched_controls["mcp_rw_isolation"]) or True,
+        block_tool_poisoning=has_supply or has_inj or fallback_to_baseline,
+        block_rug_pull=has_supply or fallback_to_baseline,
+        hide_denied_tools_in_list=has_rw or fallback_to_baseline,
         default_rate_limit_per_min=extracted_rate_limit or 60,
     )
 
@@ -148,47 +156,55 @@ def compile_policy_from_clauses(
             )
         )
 
-    rw_refs = matched_controls["mcp_rw_isolation"][:4] or ["LLMSEC-03"]
-    dlp_refs = matched_controls["pii_secret_dlp"][:4] or ["PIPL-02"]
+    rw_refs = matched_controls["mcp_rw_isolation"][:4]
+    dlp_refs = matched_controls["pii_secret_dlp"][:4]
 
-    tool_rules.append(
-        ToolRule(
-            pattern="delete_*",
-            action="require_approval",
-            policy_refs=rw_refs,
-            description=f"Compiled from {', '.join(rw_refs)}: destructive delete requires HITL approval.",
+    if has_rw or fallback_to_baseline:
+        eff_rw_refs = rw_refs or ["BASELINE-RW"]
+        tool_rules.append(
+            ToolRule(
+                pattern="delete_*",
+                action="require_approval",
+                policy_refs=eff_rw_refs,
+                description=f"Compiled from {', '.join(eff_rw_refs)}: destructive delete requires HITL approval.",
+            )
         )
-    )
-    tool_rules.append(
-        ToolRule(
-            pattern="write_*",
-            action="require_approval",
-            enforce_path_jail=True,
-            policy_refs=rw_refs,
-            description=f"Compiled from {', '.join(rw_refs)}: write operations require HITL approval + path jail.",
+        tool_rules.append(
+            ToolRule(
+                pattern="write_*",
+                action="require_approval",
+                enforce_path_jail=bool(matched_controls["path_traversal_jail"]) or fallback_to_baseline,
+                policy_refs=eff_rw_refs,
+                description=f"Compiled from {', '.join(eff_rw_refs)}: write operations require HITL approval.",
+            )
         )
-    )
-    tool_rules.append(
-        ToolRule(
-            pattern="export_all_*",
-            action="deny",
-            policy_refs=dlp_refs,
-            description=f"Compiled from {', '.join(dlp_refs)}: block bulk PII/data exfiltration tools.",
+
+    if has_dlp or has_rw or fallback_to_baseline:
+        eff_dlp_refs = dlp_refs or rw_refs or ["BASELINE-DLP"]
+        tool_rules.append(
+            ToolRule(
+                pattern="export_all_*",
+                action="deny",
+                policy_refs=eff_dlp_refs,
+                description=f"Compiled from {', '.join(eff_dlp_refs)}: block bulk PII/data exfiltration tools.",
+            )
         )
-    )
 
     # Add explicit rules for privileged tools explicitly cited in the source policy docs
     existing_patterns = {r.pattern for r in tool_rules}
+    eff_priv_refs = rw_refs or dlp_refs or ["POLICY-EXPLICIT"]
     for ptool in sorted(discovered_priv_tools):
         if ptool in existing_patterns:
             continue
-        act = "deny" if ptool.startswith(("export_all_", "drop_")) else "require_approval"
+        act: Literal["allow", "require_approval", "deny"] = (
+            "deny" if ptool.startswith(("export_all_", "drop_")) else "require_approval"
+        )
         tool_rules.append(
             ToolRule(
                 pattern=ptool,
                 action=act,
-                policy_refs=rw_refs,
-                description=f"Explicitly restricted tool extracted from source policy ({', '.join(rw_refs)}).",
+                policy_refs=eff_priv_refs,
+                description=f"Explicitly restricted tool extracted from source policy ({', '.join(eff_priv_refs)}).",
             )
         )
 
@@ -226,7 +242,6 @@ def compile_policy_from_clauses(
     warnings: list[str] = []
     if not clauses:
         warnings.append("源路径未解析出任何条款，已生成默认零信任基线策略。")
-    non_empty_controls = {k: v for k, v in matched_controls.items() if v}
     if clauses and not non_empty_controls:
         warnings.append("文档未命中预置安全控制关键词，已回落至标准零信任 MCP 基线。")
 
@@ -244,6 +259,7 @@ def compile_policy_from_path(
     *,
     output_yaml: Path | str | None = None,
     policy_name: str | None = None,
+    strict_baseline: bool = False,
 ) -> CompiledPolicyReport:
     path = Path(source_path)
     clauses = load_corpus_clauses(path)
@@ -251,6 +267,7 @@ def compile_policy_from_path(
         clauses,
         source_label=path.name,
         policy_name=policy_name or f"compiled-{path.stem.lower()}",
+        strict_baseline=strict_baseline,
     )
     if output_yaml is not None:
         out = Path(output_yaml)

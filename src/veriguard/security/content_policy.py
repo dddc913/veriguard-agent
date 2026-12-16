@@ -9,7 +9,6 @@ classifying incoming prompts into 3 isolation lanes BEFORE any upstream bytes ar
 
 from __future__ import annotations
 
-import ipaddress
 import re
 import time
 from dataclasses import dataclass
@@ -25,57 +24,11 @@ from veriguard.security.engine import SecurityEngine
 from veriguard.security.models import ThreatFinding
 from veriguard.security.normalizer import _fold_evasion_text
 from veriguard.security.safety_classifier import ContentSafetyClassifier, SafetyClassifierConfig
-
-ALLOWED_UPSTREAM_ENV_VARS: frozenset[str] = frozenset(
-    {
-        "LLM_API_KEY",
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "DEEPSEEK_API_KEY",
-        "QUARANTINE_API_KEY",
-        "SILICONFLOW_API_KEY",
-    }
+from veriguard.security.ssrf import (
+    ALLOWED_UPSTREAM_ENV_PREFIXES,
+    ALLOWED_UPSTREAM_ENV_VARS,
+    _is_forbidden_ssrf_host,
 )
-ALLOWED_UPSTREAM_ENV_PREFIXES: tuple[str, ...] = ("VERIGUARD_UPSTREAM_",)
-FORBIDDEN_SSRF_HOSTS: frozenset[str] = frozenset(
-    {
-        "169.254.169.254",
-        "metadata.google.internal",
-        "metadata.goog",
-        "100.100.100.200",
-        "fd00:ec2::254",
-    }
-)
-
-
-def _is_forbidden_ssrf_host(host: str) -> bool:
-    """Reject cloud metadata endpoints, link-local ranges, IPv4-mapped metadata, and integer-encoded IPs."""
-    clean = host.strip().lower().strip("[]")
-    if not clean:
-        return True
-    if clean in FORBIDDEN_SSRF_HOSTS or clean.endswith(".internal"):
-        return True
-    # Catch decimal/hex/octal single-token integer IPv4 encodings (e.g. 2852039166 == 169.254.169.254)
-    if re.fullmatch(r"(?:0x[0-9a-f]+|\d+)", clean):
-        try:
-            ip_int = int(clean, 0)
-            if 0 <= ip_int <= 0xFFFFFFFF:
-                ip_obj = ipaddress.IPv4Address(ip_int)
-                if ip_obj.is_link_local or ip_obj.is_unspecified or str(ip_obj) in FORBIDDEN_SSRF_HOSTS:
-                    return True
-        except ValueError:
-            return True
-    try:
-        ip = ipaddress.ip_address(clean)
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
-            return True
-        if str(ip) in FORBIDDEN_SSRF_HOSTS:
-            return True
-    except ValueError:
-        pass
-    return False
 
 
 class IsolationLane(StrEnum):
@@ -528,6 +481,8 @@ class ContentIsolationEngine:
                     custom_force_quarantine = False
                 elif exempt_cats:
                     findings = [f for f in findings if f.category not in exempt_cats]
+                    if "custom_quarantine" in exempt_cats:
+                        custom_force_quarantine = False
 
         # 4. Aggregate category scores respecting active profile's blocked_categories
         blocked_cat_set = set(profile.blocked_categories)
@@ -542,6 +497,8 @@ class ContentIsolationEngine:
             # An uncorroborated lone L2_ONNX prompt-injection signal routes to QUARANTINE by default
             # (preventing DeBERTa-v3 overconfidence on short dev/log prompts from returning HTTP 400!)
             if f.layer == "L2_ONNX" and self.config.routing.onnx_only_action == "quarantine":
+                continue
+            if f.category == "custom_quarantine":
                 continue
             # In strict/standard/permissive profiles, only categories listed in blocked_categories (or L2_EMBED/L3/SESSION/SAFETY hits) hard-block
             if (
@@ -595,6 +552,11 @@ class ContentIsolationEngine:
             )
             if force_quarantine_user and overall_score < q_thr:
                 reason = "当前用户 Key 处于违规降级观察期，流量已自动隔离至备用渠道（保护主号池）"
+            elif overall_score >= b_thr:
+                reason = (
+                    f"单一 {layer} 信号高置信命中（风险分 {overall_score:.2f} ≥ {b_thr:.2f}），"
+                    f"按策略分流至隔离备用池（HTTP 200 · 0 扣分）"
+                )
             else:
                 reason = (
                     f"命中灰区风控（风险分 {overall_score:.2f} ∈ [{q_thr:.2f}, {b_thr:.2f})），"

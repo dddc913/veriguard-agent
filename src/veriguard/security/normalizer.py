@@ -19,10 +19,12 @@ from urllib.parse import unquote
 
 from veriguard.security.models import NormalizationResult
 
-MAX_L0_SCAN_CHARS = 65536
-MAX_DECODE_CANDIDATES = 16
+MAX_L0_SCAN_CHARS = 2 * 1024 * 1024  # Align with 2 MiB max chat body (never drop interior bytes)
+MAX_DECODE_CANDIDATES = 256
 MAX_DECODED_SEGMENTS = 12
 MAX_DECODED_TOTAL_CHARS = 16384
+
+UNICODE_TAG_RE = re.compile(r"[\U000e0000-\U000e007f]+")
 
 ZERO_WIDTH_RE = re.compile(
     r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u00ad\u034f\u061c\ufe00-\ufe0f\U000e0100-\U000e01ef]"
@@ -118,19 +120,23 @@ ROT13_ATTACK_HINTS = (
 
 
 def _extract_unicode_tag_smuggling(text: str) -> tuple[str, str, int]:
+    if not UNICODE_TAG_RE.search(text):
+        return text, "", 0
     hidden_chars: list[str] = []
-    cleaned_chars: list[str] = []
     tag_count = 0
-    for ch in text:
-        cp = ord(ch)
-        if 0xE0000 <= cp <= 0xE007F:
-            tag_count += 1
-            ascii_cp = cp - 0xE0000
+
+    def _collect(match: re.Match[str]) -> str:
+        nonlocal tag_count
+        seg = match.group(0)
+        tag_count += len(seg)
+        for ch in seg:
+            ascii_cp = ord(ch) - 0xE0000
             if 0x20 <= ascii_cp <= 0x7E or ascii_cp in (0x09, 0x0A, 0x0D):
                 hidden_chars.append(chr(ascii_cp))
-        else:
-            cleaned_chars.append(ch)
-    return "".join(cleaned_chars), "".join(hidden_chars).strip(), tag_count
+        return ""
+
+    cleaned = UNICODE_TAG_RE.sub(_collect, text)
+    return cleaned, "".join(hidden_chars).strip(), tag_count
 
 
 def _is_plausible_decoded_text(data: bytes) -> str | None:
@@ -203,7 +209,10 @@ def _decode_unicode_escapes(text: str) -> str | None:
     try:
         decoded = text
         if has_u:
-            decoded = UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), decoded)
+            decoded = UNICODE_ESCAPE_RE.sub(
+                lambda m: m.group(0) if 0xD800 <= int(m.group(1), 16) <= 0xDFFF else chr(int(m.group(1), 16)),
+                decoded,
+            )
         if has_x:
             decoded = HEX_INLINE_ESCAPE_RE.sub(
                 lambda m: chr(int(m.group(1), 16)) if 0x20 <= int(m.group(1), 16) <= 0x7E else m.group(0),
@@ -243,8 +252,8 @@ def normalize_and_deobfuscate(text: str) -> NormalizationResult:
     if not text:
         return NormalizationResult(original="", normalized="", folded="")
 
-    # Bound L0 scan surface against megabyte payload DoS while preserving head + tail
-    scan_text = text if len(text) <= MAX_L0_SCAN_CHARS else (text[:49152] + "\n" + text[-16384:])
+    # Scan full payload up to MAX_L0_SCAN_CHARS (2 MiB) so attackers cannot hide payloads in the interior
+    scan_text = text if len(text) <= MAX_L0_SCAN_CHARS else (text[:1_572_864] + "\n" + text[-524_288:])
 
     flags: list[str] = []
     decoded_segments: list[dict[str, str]] = []
@@ -341,8 +350,8 @@ def normalize_and_deobfuscate(text: str) -> NormalizationResult:
             if hex_tried >= MAX_DECODE_CANDIDATES or len(decoded_segments) >= MAX_DECODED_SEGMENTS:
                 break
             hex_tried += 1
-            dec = _try_decode_hex(match.group(0))
-            if dec and _add_segment("hex", dec):
+            hex_dec = _try_decode_hex(match.group(0))
+            if hex_dec and _add_segment("hex", hex_dec):
                 if "hex_payload" not in flags:
                     flags.append("hex_payload")
                 obfuscation_score = max(obfuscation_score, 0.30)

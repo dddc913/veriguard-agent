@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from typing import Any, TypedDict
@@ -20,11 +21,13 @@ from veriguard.config import Settings, get_settings
 from veriguard.llm.client import LLMClient
 from veriguard.mcp_server.policy import ToolPolicyError
 from veriguard.mcp_server.server import MCPToolGateway
+from veriguard.security.engine import SecurityEngine
 from veriguard.skills.registry import SkillOutput, get_skill
 
 
 class AgentState(TypedDict, total=False):
     # Input
+    thread_id: str
     raw_query: str
     sanitized_query: str
     role: str
@@ -94,15 +97,25 @@ class VeriGuardAgent:
         settings: Settings | None = None,
         gateway: MCPToolGateway | None = None,
         llm: LLMClient | None = None,
+        security: SecurityEngine | None = None,
         refusal_threshold: float = 0.18,
         max_retries: int = 2,
+        max_checkpoint_threads: int = 256,
     ) -> None:
         self.settings = settings or get_settings()
         self.gateway = gateway or MCPToolGateway(settings=self.settings)
         self.llm = llm or LLMClient(settings=self.settings)
+        self.security = security or SecurityEngine(
+            settings=self.settings,
+            llm_client=self.llm if self.settings.enable_l2_guard else None,
+            enable_onnx=self.settings.enable_onnx_guard,
+            enable_l3_llm=self.settings.enable_l2_guard,
+        )
         self.refusal_threshold = refusal_threshold
         self.max_retries = max_retries
+        self.max_checkpoint_threads = max(16, int(max_checkpoint_threads))
         self.checkpointer = MemorySaver()
+        self._checkpoint_lock = threading.Lock()
         self.graph = self._build_graph()
 
     def _build_graph(self):
@@ -180,6 +193,9 @@ class VeriGuardAgent:
             state["raw_query"],
             llm_client=self.llm if self.settings.enable_l2_guard else None,
             enable_l2=self.settings.enable_l2_guard,
+            session_id=state.get("thread_id"),
+            engine=self.security,
+            enable_onnx=self.settings.enable_onnx_guard,
         )
         trace = self._append_trace(
             state,
@@ -272,6 +288,24 @@ class VeriGuardAgent:
                                 ),
                             }
                         )
+                    deleted_ids = diff_res.get("deleted", [])
+                    if deleted_ids:
+                        old_snapshot = self.gateway.diff_mgr._load_snapshot(old_v)
+                        for cid in deleted_ids:
+                            old_clause = old_snapshot.get(cid)
+                            old_title = old_clause.title if old_clause else cid
+                            old_body = old_clause.content if old_clause else "（旧版条文已移除）"
+                            diff_hits.append(
+                                {
+                                    "clause_id": cid,
+                                    "title": f"[删除] {old_title}",
+                                    "score": 1.0,
+                                    "full_text": (
+                                        f"[{cid}] ({old_v}→{new_v} 已删除/废止) {old_title}\n"
+                                        f"旧版({old_v})：{old_body}"
+                                    ),
+                                }
+                            )
                     if diff_hits:
                         clause_ids = [h["clause_id"] for h in diff_hits]
                         context_str = sanitize_retrieved_context(diff_hits)
@@ -471,6 +505,66 @@ class VeriGuardAgent:
         trace = self._append_trace(state, "finalize_output", {"done": True})
         return {"node_trace": trace}
 
+    def _build_init_state(
+        self, query: str, role: str, tid: str, t0: float
+    ) -> AgentState:
+        """Build a clean per-turn initial state so reusing thread_id never leaks stale fields."""
+        return {
+            "thread_id": tid,
+            "raw_query": query,
+            "sanitized_query": "",
+            "role": role,
+            "blocked": False,
+            "block_reason": "",
+            "attack_category": "",
+            "pii_redactions": [],
+            "skill_name": "",
+            "model_tier": "",
+            "top_k": 5,
+            "route_reason": "",
+            "retrieved_hits": [],
+            "retrieved_clause_ids": [],
+            "top_score": 0.0,
+            "context_str": "",
+            "refused_early": False,
+            "raw_llm_output": "",
+            "validation_passed": False,
+            "validation_errors": [],
+            "parsed_output": None,
+            "retry_count": 0,
+            "max_retries": self.max_retries,
+            "fallback_triggered": False,
+            "fallback_reason": "",
+            "node_trace": [],
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "model_used": "",
+            "start_time": t0,
+        }
+
+    def _prune_checkpointer(self, active_tid: str) -> None:
+        """Bound MemorySaver thread storage to prevent unbounded RAM growth."""
+        with self._checkpoint_lock:
+            storage = getattr(self.checkpointer, "storage", None)
+            if not isinstance(storage, dict):
+                return
+            while len(storage) > self.max_checkpoint_threads:
+                oldest = next(iter(storage))
+                if oldest == active_tid and len(storage) > 1:
+                    keys = list(storage.keys())
+                    oldest = keys[1]
+                storage.pop(oldest, None)
+                writes = getattr(self.checkpointer, "writes", None)
+                if isinstance(writes, dict):
+                    stale_keys = [k for k in list(writes.keys()) if isinstance(k, tuple) and k and k[0] == oldest]
+                    for sk in stale_keys:
+                        writes.pop(sk, None)
+                blobs = getattr(self.checkpointer, "blobs", None)
+                if isinstance(blobs, dict):
+                    stale_blobs = [k for k in list(blobs.keys()) if isinstance(k, tuple) and k and k[0] == oldest]
+                    for sb in stale_blobs:
+                        blobs.pop(sb, None)
+
     def invoke(
         self,
         query: str,
@@ -479,22 +573,13 @@ class VeriGuardAgent:
     ) -> AgentRunResult:
         tid = thread_id or str(uuid.uuid4())
         t0 = time.perf_counter()
-        init_state: AgentState = {
-            "raw_query": query,
-            "role": role,
-            "retry_count": 0,
-            "max_retries": self.max_retries,
-            "fallback_triggered": False,
-            "fallback_reason": "",
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "node_trace": [],
-            "start_time": t0,
-        }
+        self._prune_checkpointer(tid)
+        init_state = self._build_init_state(query, role, tid, t0)
         final_state = self.graph.invoke(
             init_state,
             config={"configurable": {"thread_id": tid}},
         )
+        self._prune_checkpointer(tid)
         return self._state_to_result(tid, query, final_state, t0)
 
     def stream_events(
@@ -506,18 +591,8 @@ class VeriGuardAgent:
         """Yield incremental node execution events for FastAPI SSE streaming."""
         tid = thread_id or str(uuid.uuid4())
         t0 = time.perf_counter()
-        init_state: AgentState = {
-            "raw_query": query,
-            "role": role,
-            "retry_count": 0,
-            "max_retries": self.max_retries,
-            "fallback_triggered": False,
-            "fallback_reason": "",
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "node_trace": [],
-            "start_time": t0,
-        }
+        self._prune_checkpointer(tid)
+        init_state = self._build_init_state(query, role, tid, t0)
         merged: dict[str, Any] = dict(init_state)
         for chunk in self.graph.stream(
             init_state,
@@ -527,6 +602,7 @@ class VeriGuardAgent:
             for node_name, update in chunk.items():
                 merged.update(update)
                 yield {"event": "node_update", "node": node_name, "thread_id": tid}
+        self._prune_checkpointer(tid)
         result = self._state_to_result(tid, query, merged, t0)
         yield {"event": "final", "data": result.model_dump()}
 

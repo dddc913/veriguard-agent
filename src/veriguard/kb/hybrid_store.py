@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import httpx
 import numpy as np
@@ -21,7 +23,8 @@ from veriguard.config import Settings, get_settings
 from veriguard.kb.parser import ClauseRecord
 from veriguard.llm.client import Embedder
 
-_RERANKER_CACHE: dict[str, object] = {}
+logger = logging.getLogger(__name__)
+_RERANKER_CACHE: dict[str, Any] = {}
 
 
 @dataclass
@@ -55,7 +58,7 @@ class Reranker:
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
-        self._cross_encoder = None
+        self._cross_encoder: Any = None
         if self.settings.rerank_provider == "fastembed":
             os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
             if self.settings.hf_endpoint and not os.environ.get("HF_ENDPOINT"):
@@ -79,8 +82,8 @@ class Reranker:
             if api_key and api_key != "your_api_key_here":
                 try:
                     return self._api_rerank(query, hits, top_k=top_k, api_key=api_key)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("API rerank failed, falling back to local lexical reranker: %s", exc)
 
         return self._local_rerank(query, hits, top_k=top_k)
 
@@ -184,6 +187,45 @@ class VectorStoreProtocol(Protocol):
     ) -> list[SearchHit]: ...
 
 
+def fuse_dense_and_bm25_rrf(
+    clauses: list[ClauseRecord],
+    dense_scores: np.ndarray,
+    bm25: BM25Okapi,
+    query: str,
+    *,
+    rrf_k: int = 60,
+    candidate_limit: int = 12,
+) -> list[SearchHit]:
+    """Fuse dense similarity scores and sparse BM25Okapi scores via Reciprocal Rank Fusion (RRF)."""
+    if not clauses:
+        return []
+    dense_order = np.argsort(-dense_scores)
+    dense_rank_map = {int(idx): rank + 1 for rank, idx in enumerate(dense_order)}
+
+    q_tokens = tokenize_bm25(query)
+    sparse_scores = bm25.get_scores(q_tokens) if q_tokens else np.zeros(len(clauses))
+    sparse_order = np.argsort(-sparse_scores)
+    sparse_rank_map = {int(idx): rank + 1 for rank, idx in enumerate(sparse_order)}
+
+    rrf_hits: list[SearchHit] = []
+    for idx, clause in enumerate(clauses):
+        d_rank = dense_rank_map[idx]
+        s_rank = sparse_rank_map[idx]
+        rrf_score = (1.0 / (rrf_k + d_rank)) + (1.0 / (rrf_k + s_rank))
+        rrf_hits.append(
+            SearchHit(
+                clause=clause,
+                score=round(rrf_score, 6),
+                dense_rank=d_rank,
+                sparse_rank=s_rank,
+                dense_score=float(dense_scores[idx]),
+                sparse_score=float(sparse_scores[idx]),
+            )
+        )
+    rrf_hits.sort(key=lambda h: h.score, reverse=True)
+    return rrf_hits[: min(len(rrf_hits), candidate_limit)]
+
+
 class LocalHybridStore:
     """SQLite-persisted Dense + BM25 Hybrid Store with RRF Fusion (Windows zero-Docker backend)."""
 
@@ -198,6 +240,7 @@ class LocalHybridStore:
         self.settings = settings or get_settings()
         self.rrf_k = rrf_k
         self.reranker = Reranker(self.settings)
+        self._cache_lock = threading.RLock()
         self._cache_sig: tuple[int, str] | None = None
         self._cached_clauses: list[ClauseRecord] = []
         self._cached_mat: np.ndarray | None = None
@@ -206,9 +249,11 @@ class LocalHybridStore:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute("PRAGMA journal_mode = WAL")
             yield conn
             conn.commit()
         finally:
@@ -245,7 +290,8 @@ class LocalHybridStore:
                         json.dumps(vec.tolist()),
                     ),
                 )
-        self._cache_sig = None
+        with self._cache_lock:
+            self._cache_sig = None
 
     def delete(self, clause_ids: list[str]) -> None:
         if not clause_ids:
@@ -256,7 +302,8 @@ class LocalHybridStore:
                 f"DELETE FROM vector_clauses WHERE clause_id IN ({placeholders})",
                 clause_ids,
             )
-        self._cache_sig = None
+        with self._cache_lock:
+            self._cache_sig = None
 
     def get_by_id(self, clause_id: str) -> ClauseRecord | None:
         with self._connect() as conn:
@@ -274,34 +321,43 @@ class LocalHybridStore:
         return [ClauseRecord.model_validate_json(r["payload_json"]) for r in rows]
 
     def _load_cached_index(self) -> tuple[list[ClauseRecord], np.ndarray, BM25Okapi] | None:
-        with self._connect() as conn:
-            sig_row = conn.execute(
-                "SELECT COUNT(*) AS cnt, COALESCE(GROUP_CONCAT(clause_id || ':' || LENGTH(payload_json)), '') AS sig FROM vector_clauses"
-            ).fetchone()
-            sig = (int(sig_row["cnt"]), str(sig_row["sig"]))
-            if sig[0] == 0:
-                self._cache_sig = None
-                return None
-            if (
-                self._cache_sig == sig
-                and self._cached_mat is not None
-                and self._cached_bm25 is not None
-            ):
-                return self._cached_clauses, self._cached_mat, self._cached_bm25
+        with self._cache_lock:
+            with self._connect() as conn:
+                sig_row = conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt, COALESCE(GROUP_CONCAT(part), '') AS sig
+                    FROM (
+                        SELECT clause_id || ':' ||
+                               COALESCE(json_extract(payload_json, '$.content_hash'), CAST(LENGTH(payload_json) AS TEXT)) AS part
+                        FROM vector_clauses
+                        ORDER BY clause_id
+                    )
+                    """
+                ).fetchone()
+                sig = (int(sig_row["cnt"]), str(sig_row["sig"]))
+                if sig[0] == 0:
+                    self._cache_sig = None
+                    return None
+                if (
+                    self._cache_sig == sig
+                    and self._cached_mat is not None
+                    and self._cached_bm25 is not None
+                ):
+                    return self._cached_clauses, self._cached_mat, self._cached_bm25
 
-            rows = conn.execute(
-                "SELECT clause_id, payload_json, embedding_json FROM vector_clauses ORDER BY clause_id"
-            ).fetchall()
+                rows = conn.execute(
+                    "SELECT clause_id, payload_json, embedding_json FROM vector_clauses ORDER BY clause_id"
+                ).fetchall()
 
-        clauses = [ClauseRecord.model_validate_json(r["payload_json"]) for r in rows]
-        mat = np.asarray([json.loads(r["embedding_json"]) for r in rows], dtype=np.float32)
-        tokenized_docs = [tokenize_bm25(c.full_text) for c in clauses]
-        bm25 = BM25Okapi(tokenized_docs)
-        self._cache_sig = sig
-        self._cached_clauses = clauses
-        self._cached_mat = mat
-        self._cached_bm25 = bm25
-        return clauses, mat, bm25
+            clauses = [ClauseRecord.model_validate_json(r["payload_json"]) for r in rows]
+            mat = np.asarray([json.loads(r["embedding_json"]) for r in rows], dtype=np.float32)
+            tokenized_docs = [tokenize_bm25(c.full_text) for c in clauses]
+            bm25 = BM25Okapi(tokenized_docs)
+            self._cache_sig = sig
+            self._cached_clauses = clauses
+            self._cached_mat = mat
+            self._cached_bm25 = bm25
+            return clauses, mat, bm25
 
     def hybrid_search(
         self,
@@ -315,35 +371,15 @@ class LocalHybridStore:
             return []
         clauses, mat, bm25 = loaded
 
-        # 1. Dense ranking
         dense_scores = mat @ query_vec
-        dense_order = np.argsort(-dense_scores)
-        dense_rank_map = {int(idx): rank + 1 for rank, idx in enumerate(dense_order)}
-
-        # 2. Sparse BM25 ranking (reusing cached BM25Okapi index)
-        q_tokens = tokenize_bm25(query)
-        sparse_scores = bm25.get_scores(q_tokens) if q_tokens else np.zeros(len(clauses))
-        sparse_order = np.argsort(-sparse_scores)
-        sparse_rank_map = {int(idx): rank + 1 for rank, idx in enumerate(sparse_order)}
-
-        # 3. Reciprocal Rank Fusion (RRF) for candidate selection while keeping raw scores
-        rrf_hits: list[SearchHit] = []
-        for idx, clause in enumerate(clauses):
-            d_rank = dense_rank_map[idx]
-            s_rank = sparse_rank_map[idx]
-            rrf_score = (1.0 / (self.rrf_k + d_rank)) + (1.0 / (self.rrf_k + s_rank))
-            rrf_hits.append(
-                SearchHit(
-                    clause=clause,
-                    score=round(rrf_score, 6),
-                    dense_rank=d_rank,
-                    sparse_rank=s_rank,
-                    dense_score=float(dense_scores[idx]),
-                    sparse_score=float(sparse_scores[idx]),
-                )
-            )
-        rrf_hits.sort(key=lambda h: h.score, reverse=True)
-        candidates = rrf_hits[: min(len(rrf_hits), max(top_k * 3, 12))]
+        candidates = fuse_dense_and_bm25_rrf(
+            clauses,
+            dense_scores,
+            bm25,
+            query,
+            rrf_k=self.rrf_k,
+            candidate_limit=max(top_k * 3, 12),
+        )
 
         if use_rerank:
             return self.reranker.rerank(query, candidates, top_k=top_k)
@@ -351,13 +387,14 @@ class LocalHybridStore:
 
 
 class MilvusHybridStore:
-    """Milvus Standalone adapter (activated when VECTOR_BACKEND=milvus with Docker Compose)."""
+    """Milvus Standalone hybrid store: Milvus dense ANN + local BM25Okapi sparse + RRF fusion + Rerank."""
 
-    def __init__(self, settings: Settings, dim: int) -> None:
+    def __init__(self, settings: Settings, dim: int, rrf_k: int = 60) -> None:
         from pymilvus import MilvusClient
 
         self.settings = settings
         self.collection = settings.milvus_collection
+        self.rrf_k = rrf_k
         self.client = MilvusClient(uri=settings.milvus_uri)
         if not self.client.has_collection(self.collection):
             self.client.create_collection(
@@ -368,6 +405,7 @@ class MilvusHybridStore:
                 metric_type="COSINE",
             )
         self.reranker = Reranker(settings)
+        self._bm25_cache: tuple[list[ClauseRecord], BM25Okapi] | None = None
 
     def upsert(self, clauses: list[ClauseRecord], embeddings: np.ndarray) -> None:
         if not clauses:
@@ -382,10 +420,12 @@ class MilvusHybridStore:
             for c, vec in zip(clauses, embeddings, strict=True)
         ]
         self.client.upsert(collection_name=self.collection, data=data)
+        self._bm25_cache = None
 
     def delete(self, clause_ids: list[str]) -> None:
         if clause_ids:
             self.client.delete(collection_name=self.collection, ids=clause_ids)
+            self._bm25_cache = None
 
     def get_by_id(self, clause_id: str) -> ClauseRecord | None:
         res = self.client.get(collection_name=self.collection, ids=[clause_id])
@@ -399,6 +439,13 @@ class MilvusHybridStore:
         )
         return [ClauseRecord.model_validate_json(r["payload_json"]) for r in res]
 
+    def _get_bm25_index(self) -> tuple[list[ClauseRecord], BM25Okapi]:
+        if self._bm25_cache is None:
+            clauses = self.list_all()
+            tokenized = [tokenize_bm25(c.full_text) for c in clauses]
+            self._bm25_cache = (clauses, BM25Okapi(tokenized) if clauses else BM25Okapi([[""]]))
+        return self._bm25_cache
+
     def hybrid_search(
         self,
         query: str,
@@ -406,28 +453,46 @@ class MilvusHybridStore:
         top_k: int = 5,
         use_rerank: bool = True,
     ) -> list[SearchHit]:
+        clauses, bm25 = self._get_bm25_index()
+        if not clauses:
+            return []
+        cand_limit = max(top_k * 3, 12)
         res = self.client.search(
             collection_name=self.collection,
             data=[query_vec.tolist()],
-            limit=max(top_k * 3, 12),
+            limit=min(len(clauses), max(cand_limit * 2, 32)),
             output_fields=["payload_json"],
         )
-        hits = [
-            SearchHit(
-                clause=ClauseRecord.model_validate_json(item["entity"]["payload_json"]),
-                score=float(item["distance"]),
-                dense_rank=rank + 1,
-            )
-            for rank, item in enumerate(res[0] if res else [])
-        ]
+        dense_by_id: dict[str, float] = {}
+        for item in res[0] if res else []:
+            cid = str(item.get("id") or ClauseRecord.model_validate_json(item["entity"]["payload_json"]).clause_id)
+            dense_by_id[cid] = float(item["distance"])
+
+        dense_scores = np.asarray([dense_by_id.get(c.clause_id, -1.0) for c in clauses], dtype=np.float32)
+        candidates = fuse_dense_and_bm25_rrf(
+            clauses,
+            dense_scores,
+            bm25,
+            query,
+            rrf_k=self.rrf_k,
+            candidate_limit=cand_limit,
+        )
         if use_rerank:
-            return self.reranker.rerank(query, hits, top_k=top_k)
-        return hits[:top_k]
+            return self.reranker.rerank(query, candidates, top_k=top_k)
+        return candidates[:top_k]
 
 
 def create_vector_store(settings: Settings | None = None, embedder: Embedder | None = None) -> VectorStoreProtocol:
     cfg = settings or get_settings()
     if cfg.vector_backend == "milvus":
-        dim = cfg.local_embedding_dim if cfg.embedding_provider == "local_tfidf_hash" else 1024
+        if cfg.embedding_provider == "local_tfidf_hash":
+            dim = cfg.local_embedding_dim
+        elif embedder is not None:
+            try:
+                dim = int(embedder.embed_query("dimension_probe").shape[0])
+            except Exception:
+                dim = 1024
+        else:
+            dim = 1024
         return MilvusHybridStore(cfg, dim=dim)
     return LocalHybridStore(db_path=Path(cfg.local_db_path), settings=cfg)

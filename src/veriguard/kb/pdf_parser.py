@@ -13,9 +13,11 @@ from pathlib import Path
 
 import pdfplumber
 
-from veriguard.kb.parser import ClauseRecord, compute_clause_hash
+from veriguard.kb.parser import ClauseRecord, _make_doc_prefix, compute_clause_hash
 
-CLAUSE_INLINE_RE = re.compile(r"\[([A-Z]{2,12}-\d{2})\]\s*([^\n]+)")
+CLAUSE_INLINE_RE = re.compile(
+    r"\[((?=[^\]\s]*\d)[A-Z][A-Z0-9]{1,15}(?:-[A-Z0-9]{1,12}){1,3})\]\s*([^\n]+)"
+)
 
 
 def _clean_cell(val: str | None) -> str:
@@ -98,7 +100,7 @@ def parse_pdf_clauses(path: Path, max_table_rows: int = 8) -> list[ClauseRecord]
         )
 
     # 1b. Universal BYOD fallback when arbitrary PDFs lack explicit [CODE-XX] markers
-    prefix = re.sub(r"[^A-Z]", "", path.stem.upper())[:6] or "PDFDOC"
+    prefix = _make_doc_prefix(path, fallback="PDF")[:7]
     if not records and combined_text.strip():
         article_re = re.compile(r"(?m)^(第[一二三四五六七八九十百千0-9]+条|\d+(?:\.\d+)?\s+[^\n]{3,60})")
         art_matches = list(article_re.finditer(combined_text))

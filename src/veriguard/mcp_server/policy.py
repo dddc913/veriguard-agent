@@ -14,12 +14,17 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-import sqlglot
 from pydantic import BaseModel
-from sqlglot import exp
+
+from veriguard.proxy.policy_schema import (
+    FirewallPolicy,
+    FirewallPolicyEvaluator,
+    _walk_arg_strings,
+    validate_sql_ast_readonly,
+)
 
 CLAUSE_ID_STRICT_RE = re.compile(r"^[A-Z0-9]{2,16}(?:-[A-Z0-9]{1,12}){1,3}$")
-PATH_TRAVERSAL_RE = re.compile(r"(\.\.|[A-Za-z]:\\|^/|\\)")
+_PATH_CHECKER = FirewallPolicyEvaluator(FirewallPolicy())
 
 
 class ToolPrivilege(StrEnum):
@@ -66,46 +71,8 @@ ALLOWED_SQL_TABLES = {"kb_versions", "kb_snapshots", "kb_state"}
 
 
 def validate_readonly_sql(sql: str) -> tuple[bool, str]:
-    """Use SQLGlot AST parser to guarantee single read-only SELECT on allowlisted tables."""
-    stripped = sql.strip()
-    if not stripped:
-        return False, "SQL 语句为空"
-
-    try:
-        statements = sqlglot.parse(stripped, read="sqlite")
-    except Exception as exc:
-        return False, f"SQL AST 解析失败: {exc}"
-
-    if len(statements) != 1 or statements[0] is None:
-        return False, "禁止执行多条拼接 SQL 语句"
-
-    tree = statements[0]
-    if not isinstance(tree, exp.Select):
-        return False, f"仅允许只读 SELECT 查询，拒绝语句类型: {type(tree).__name__}"
-
-    # Block any nested mutation or command nodes
-    forbidden_nodes = (
-        exp.Insert,
-        exp.Update,
-        exp.Delete,
-        exp.Drop,
-        exp.Alter,
-        exp.Create,
-        exp.Command,
-        exp.Pragma,
-    )
-    for node_cls in forbidden_nodes:
-        if tree.find(node_cls) is not None:
-            return False, f"SQL 中包含禁止的写操作节点: {node_cls.__name__}"
-
-    tables = {tbl.name.lower() for tbl in tree.find_all(exp.Table) if tbl.name}
-    if not tables:
-        return False, "SQL 未指定有效数据表"
-    disallowed = tables - ALLOWED_SQL_TABLES
-    if disallowed:
-        return False, f"访问未授权数据表: {sorted(disallowed)}（仅允许 {sorted(ALLOWED_SQL_TABLES)}）"
-
-    return True, "SQL AST 只读白名单校验通过"
+    """Delegate to the single-source SQLGlot AST guard (blocks DML, RCE functions, PRAGMA & non-allowlisted tables)."""
+    return validate_sql_ast_readonly(sql, allowed_tables=ALLOWED_SQL_TABLES, dialect="sqlite")
 
 
 class ToolPolicyEngine:
@@ -147,17 +114,18 @@ class ToolPolicyEngine:
                 )
             )
 
-        # Deterministic argument validation per tool
+        # Deterministic argument validation per tool (delegates path checks to hardened FirewallPolicyEvaluator)
         sanitized = dict(args)
-        for key, val in sanitized.items():
-            if isinstance(val, str) and ("path" in key.lower() or "file" in key.lower()):
-                if PATH_TRAVERSAL_RE.search(val):
+        for full_key, leaf_key, val in _walk_arg_strings(sanitized):
+            if "path" in leaf_key.lower() or "file" in leaf_key.lower() or "uri" in leaf_key.lower():
+                ok_path, msg_path = _PATH_CHECKER._check_path_safety(full_key, val, [])
+                if not ok_path:
                     return self._record(
                         PolicyDecision(
                             allowed=False,
                             tool_name=tool_name,
                             role=role,
-                            reason=f"参数 '{key}' 包含非法路径穿越字符（遵循 [LLMSEC-04]）",
+                            reason=f"路径安全拦截：{msg_path}（遵循 [LLMSEC-04]）",
                             timestamp=now,
                         )
                     )

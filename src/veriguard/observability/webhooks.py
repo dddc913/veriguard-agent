@@ -14,38 +14,56 @@ import ipaddress
 import logging
 import socket
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
-from veriguard.security.content_policy import WebhookTargetConfig, _is_forbidden_ssrf_host
+from veriguard.security.content_policy import WebhookTargetConfig
+from veriguard.security.ssrf import (
+    FORBIDDEN_SSRF_HOSTS,
+    _is_forbidden_ssrf_host,
+    _is_ipv6_translation_address,
+    _unwrap_embedded_ipv4,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _is_global_routable_ip(ip_str: str) -> bool:
+    ip = ipaddress.ip_address(ip_str.strip("[]"))
+    if isinstance(ip, ipaddress.IPv6Address):
+        if _is_ipv6_translation_address(ip):
+            return False
+        embedded = _unwrap_embedded_ipv4(ip)
+        if embedded is not None:
+            ip = embedded
+    if str(ip) in FORBIDDEN_SSRF_HOSTS:
+        return False
+    return bool(ip.is_global) and not (ip.is_multicast or ip.is_unspecified)
 
 
 def _is_webhook_url_allowed(url: str, *, allow_private_url: bool) -> bool:
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https"):
         return False
-    host = (parsed.hostname or "").lower()
+    host = (parsed.hostname or "").lower().rstrip(".")
     if _is_forbidden_ssrf_host(host):
         return False
     if allow_private_url:
         return True
     try:
-        ip = ipaddress.ip_address(host.strip("[]"))
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        if not _is_global_routable_ip(host):
             return False
     except ValueError:
         if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
             return False
         try:
             for info in socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80)):
-                addr = info[4][0]
-                ip = ipaddress.ip_address(addr)
-                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                addr = str(info[4][0])
+                if not _is_global_routable_ip(addr):
                     return False
         except OSError:
             return False
@@ -87,8 +105,15 @@ class WebhookDispatcher:
         self._targets: list[WebhookTargetConfig] = list(targets or [])
         self._tasks: set[asyncio.Task[Any]] = set()
         self._lock = threading.Lock()
+        self._sync_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="vg-webhook")
         self.deliveries_ok: int = 0
         self.deliveries_failed: int = 0
+
+    async def aclose(self) -> None:
+        pending = list(self._tasks)
+        if pending:
+            await asyncio.wait(pending, timeout=2.0)
+        self._sync_pool.shutdown(wait=False)
 
     def update_targets(self, targets: list[WebhookTargetConfig]) -> None:
         with self._lock:
@@ -112,7 +137,10 @@ class WebhookDispatcher:
         sent = 0
         async with httpx.AsyncClient(follow_redirects=False) as client:
             for tgt in targets:
-                if not _is_webhook_url_allowed(tgt.url, allow_private_url=tgt.allow_private_url):
+                allowed = await asyncio.to_thread(
+                    _is_webhook_url_allowed, tgt.url, allow_private_url=tgt.allow_private_url
+                )
+                if not allowed:
                     logger.warning("Skipped disallowed webhook URL (SSRF policy): %s", tgt.url)
                     with self._lock:
                         self.deliveries_failed += 1
@@ -176,9 +204,4 @@ class WebhookDispatcher:
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
         except RuntimeError:
-            t = threading.Thread(
-                target=self._dispatch_sync,
-                args=(event_type, title, details),
-                daemon=True,
-            )
-            t.start()
+            self._sync_pool.submit(self._dispatch_sync, event_type, title, details)

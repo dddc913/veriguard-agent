@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
+from dotenv import load_dotenv
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -25,6 +26,9 @@ def _resolve_project_root() -> Path:
 
 
 PROJECT_ROOT = _resolve_project_root()
+# Populate os.environ from .env (without overriding real shell/container env vars)
+# so runtime components reading QUARANTINE_*, SAFETY_CLASSIFIER_*, or *_API_KEY work seamlessly.
+load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 
 class Settings(BaseSettings):
@@ -50,7 +54,7 @@ class Settings(BaseSettings):
     embedding_model: str = "BAAI/bge-small-zh-v1.5"
     rerank_provider: Literal["local_lexical", "fastembed", "openai_compatible"] = "local_lexical"
     rerank_model: str = "BAAI/bge-reranker-v2-m3-int8"
-    hf_endpoint: str = "https://hf-mirror.com"
+    hf_endpoint: str = ""
     local_embedding_dim: int = 384
 
     # Admin Control Plane Security
@@ -62,7 +66,10 @@ class Settings(BaseSettings):
     cors_allowed_origins: str = "*"  # Comma-separated origins for public /v1/* OpenAI endpoints
 
     # Security & Multi-Tier Jailbreak / Injection Guardrails
-    enable_l2_guard: bool = False  # L3 semantic LLM judge (legacy env name preserved)
+    enable_l2_guard: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ENABLE_L3_GUARD", "ENABLE_L2_GUARD", "enable_l2_guard"),
+    )  # L3 semantic LLM judge (supports both ENABLE_L3_GUARD and legacy ENABLE_L2_GUARD)
     enable_onnx_guard: bool = False  # L2 local ONNX DeBERTa neural classifier (zero API cost)
     onnx_guard_model: str = "ProtectAI/deberta-v3-base-prompt-injection-v2"
     onnx_guard_subfolder: str = "onnx"

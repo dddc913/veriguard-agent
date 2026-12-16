@@ -45,10 +45,13 @@ def compute_clause_hash(title: str, content: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
 
 
-def _make_doc_prefix(path: Path) -> str:
+def _make_doc_prefix(path: Path, fallback: str = "DOC") -> str:
     letters = re.sub(r"[^A-Za-z0-9]", "", path.stem.upper())
     letters = re.sub(r"^\d+", "", letters)
-    return (letters[:8] if len(letters) >= 2 else "DOC")
+    if len(letters) >= 2:
+        return letters[:8]
+    stem_hash = hashlib.sha256(path.stem.encode("utf-8")).hexdigest()[:4].upper()
+    return f"{fallback}{stem_hash}"
 
 
 def _parse_generic_markdown(path: Path, lines: list[str], doc_title: str) -> list[ClauseRecord]:

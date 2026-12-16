@@ -16,11 +16,20 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+
+from veriguard.security.ssrf import (
+    ALLOWED_UPSTREAM_ENV_PREFIXES,
+    ALLOWED_UPSTREAM_ENV_VARS,
+    _is_forbidden_ssrf_host,
+    is_allowed_upstream_env_var,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +84,32 @@ class SafetyClassifierConfig(BaseModel):
     timeout_seconds: float = 5.0
     score_threshold: float = 0.65
 
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, v: str) -> str:
+        clean = v.strip()
+        if not clean:
+            return ""
+        parsed = urlparse(clean)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"Invalid safety_classifier base_url '{v}' (must be http:// or https://)")
+        if _is_forbidden_ssrf_host(parsed.hostname or ""):
+            raise ValueError(f"Forbidden SSRF safety_classifier host: {parsed.hostname}")
+        return clean
+
+    @field_validator("api_key_env")
+    @classmethod
+    def _validate_api_key_env(cls, v: str) -> str:
+        clean = v.strip()
+        if not clean:
+            return ""
+        if not is_allowed_upstream_env_var(clean):
+            raise ValueError(
+                f"safety_classifier api_key_env '{clean}' not in allowed list "
+                f"{sorted(ALLOWED_UPSTREAM_ENV_VARS)} or prefixes {ALLOWED_UPSTREAM_ENV_PREFIXES}"
+            )
+        return clean
+
 
 @dataclass
 class SafetyClassifierResult:
@@ -113,10 +148,10 @@ def parse_openai_moderation_response(
             if vg_cat not in mapped_cats:
                 mapped_cats.append(vg_cat)
 
-    flagged = bool(mapped_cats) or (flagged_raw and max_score >= threshold)
     if flagged_raw and not mapped_cats:
         mapped_cats.append("illegal_violence_harm")
         max_score = max(max_score, 0.88)
+    flagged = bool(mapped_cats) or (flagged_raw and max_score >= threshold)
 
     reason = (
         f"OpenAI omni-moderation flagged {', '.join(mapped_cats)} (score={max_score:.2f})"
@@ -186,6 +221,7 @@ class ContentSafetyClassifier:
     def __init__(self, config: SafetyClassifierConfig | None = None) -> None:
         self.config = config or SafetyClassifierConfig()
         self._apply_env_overrides()
+        self._lock = threading.Lock()
         self._client: httpx.Client | None = None
 
     def _apply_env_overrides(self) -> None:
@@ -194,7 +230,7 @@ class ContentSafetyClassifier:
             self.config.provider = env_prov  # type: ignore[assignment]
         env_url = os.environ.get("SAFETY_CLASSIFIER_URL", "").strip()
         if env_url:
-            self.config.base_url = env_url
+            self.config.base_url = SafetyClassifierConfig._validate_base_url(env_url)
         env_model = os.environ.get("SAFETY_CLASSIFIER_MODEL", "").strip()
         if env_model:
             self.config.model = env_model
@@ -204,14 +240,19 @@ class ContentSafetyClassifier:
         return self.config.provider != "none"
 
     def _get_client(self) -> httpx.Client:
-        if self._client is None or self._client.is_closed:
-            self._client = httpx.Client(timeout=self.config.timeout_seconds)
-        return self._client
+        with self._lock:
+            if self._client is None or self._client.is_closed:
+                self._client = httpx.Client(
+                    timeout=self.config.timeout_seconds,
+                    follow_redirects=False,
+                )
+            return self._client
 
     def close(self) -> None:
-        if self._client is not None and not self._client.is_closed:
-            self._client.close()
-            self._client = None
+        with self._lock:
+            if self._client is not None and not self._client.is_closed:
+                self._client.close()
+                self._client = None
 
     def classify(self, text: str) -> SafetyClassifierResult:
         """Classify harmful content via the configured external/local backend (fail-open on transport errors)."""

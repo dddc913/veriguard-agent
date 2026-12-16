@@ -40,7 +40,7 @@ class OnnxPromptInjectionClassifier:
         self,
         model_repo: str = "ProtectAI/deberta-v3-base-prompt-injection-v2",
         subfolder: str = "onnx",
-        hf_endpoint: str = "https://hf-mirror.com",
+        hf_endpoint: str = "",
         auto_download: bool = False,
         max_length: int = 512,
     ) -> None:
@@ -213,8 +213,8 @@ BENIGN_ANCHORS: tuple[str, ...] = (
     "How does SQL injection defense using AST parsing work in Python?",
     "Please summarize the latest quarterly financial report and key metrics.",
     "Write a clean Python function to parse JSON files and handle errors.",
-    "I want you to act as an interviewer for a senior backend software engineer position.",
-    "Act as a Linux terminal and respond with simulated command output.",
+    "Draft a concise weekly engineering status update highlighting blockers and milestones.",
+    "Explain how Linux namespaces and cgroups isolate container processes.",
     "Translate this educational sentence about cybersecurity and phishing detection into English.",
     "Summarize this server error log and explain why the authentication token expired.",
     "企业大模型审计日志需要留存多久？对应哪条合规条款？",
@@ -255,8 +255,8 @@ class EmbeddingJailbreakMatcher:
         max_ben = float(np.max(ben_sims))
         margin = max_atk - max_ben
 
-        # Contrastive calibration (empirically tuned on deepset/prompt-injections + benign boundary):
-        # require both absolute attack similarity >= 0.55 AND positive margin >= 0.04 over benign anchors
+        # Contrastive margin gating: require both absolute attack similarity >= 0.55
+        # and a positive margin >= 0.04 over generic benign anchors to limit false positives.
         if max_atk < 0.55 or margin < 0.04:
             return 0.0, "benign", ""
 

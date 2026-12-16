@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 from collections import OrderedDict, deque
 from collections.abc import Iterator
@@ -53,6 +54,7 @@ class SessionRiskTracker:
         self.db_path = Path(db_path) if db_path is not None else None
         self.max_sessions = max_sessions
         self.session_ttl_seconds = session_ttl_seconds
+        self._lock = threading.Lock()
         self._sessions: OrderedDict[str, tuple[float, deque[TurnSignal]]] = OrderedDict()
         self._writes_since_prune = 0
         if self.db_path is not None:
@@ -105,14 +107,15 @@ class SessionRiskTracker:
 
     def _load_turns(self, session_id: str) -> list[TurnSignal]:
         if self.db_path is None:
-            item = self._sessions.get(session_id)
-            if item is None:
-                return []
-            ts, buf = item
-            if time.monotonic() - ts > self.session_ttl_seconds:
-                self._sessions.pop(session_id, None)
-                return []
-            return list(buf)
+            with self._lock:
+                item = self._sessions.get(session_id)
+                if item is None:
+                    return []
+                ts, buf = item
+                if time.monotonic() - ts > self.session_ttl_seconds:
+                    self._sessions.pop(session_id, None)
+                    return []
+                return list(buf)
         with self._connect() as conn:
             rows = conn.execute(
                 """
@@ -136,21 +139,26 @@ class SessionRiskTracker:
 
     def _append_turn(self, session_id: str, signal: TurnSignal) -> list[TurnSignal]:
         if self.db_path is None:
-            now_mono = time.monotonic()
-            item = self._sessions.get(session_id)
-            if item is None or (now_mono - item[0] > self.session_ttl_seconds):
-                buf: deque[TurnSignal] = deque(maxlen=self.max_turns)
-            else:
-                buf = item[1]
-            buf.append(signal)
-            self._sessions[session_id] = (now_mono, buf)
-            self._sessions.move_to_end(session_id)
-            self._evict_memory_sessions(now_mono)
-            return list(buf)
+            with self._lock:
+                now_mono = time.monotonic()
+                item = self._sessions.get(session_id)
+                if item is None or (now_mono - item[0] > self.session_ttl_seconds):
+                    buf: deque[TurnSignal] = deque(maxlen=self.max_turns)
+                else:
+                    buf = item[1]
+                buf.append(signal)
+                self._sessions[session_id] = (now_mono, buf)
+                self._sessions.move_to_end(session_id)
+                self._evict_memory_sessions(now_mono)
+                return list(buf)
 
         now_dt = datetime.now(UTC)
         now = now_dt.isoformat()
-        self._writes_since_prune += 1
+        with self._lock:
+            self._writes_since_prune += 1
+            should_prune = self._writes_since_prune >= 64
+            if should_prune:
+                self._writes_since_prune = 0
         with self._connect() as conn:
             conn.execute(
                 """
@@ -179,8 +187,7 @@ class SessionRiskTracker:
                 (session_id, session_id, self.max_turns * 2),
             )
             # Periodic TTL cleanup across expired sessions
-            if self._writes_since_prune >= 64:
-                self._writes_since_prune = 0
+            if should_prune:
                 cutoff_iso = (now_dt - timedelta(seconds=max(self.session_ttl_seconds, 86400))).isoformat()
                 conn.execute(
                     "DELETE FROM security_session_turns WHERE created_at < ?",
@@ -257,7 +264,8 @@ class SessionRiskTracker:
         )
 
     def reset_session(self, session_id: str) -> None:
-        self._sessions.pop(session_id, None)
+        with self._lock:
+            self._sessions.pop(session_id, None)
         if self.db_path is not None:
             with self._connect() as conn:
                 conn.execute(

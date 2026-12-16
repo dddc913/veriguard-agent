@@ -14,12 +14,12 @@ from typing import Any
 try:
     from mcp.server.mcpserver import MCPServer
 except ImportError:  # pragma: no cover - compatibility with mcp 1.x
-    from mcp.server.fastmcp import FastMCP as MCPServer
+    from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[attr-defined,no-redef]
 
 from veriguard.config import Settings, get_settings
 from veriguard.kb.diff_engine import KnowledgeDiffManager
 from veriguard.llm.client import Embedder
-from veriguard.mcp_server.policy import ToolPolicyEngine, ToolPolicyError
+from veriguard.mcp_server.policy import ALLOWED_SQL_TABLES, ToolPolicyEngine, ToolPolicyError
 
 
 class MCPToolGateway:
@@ -106,9 +106,26 @@ class MCPToolGateway:
         return detail.model_dump()
 
     def _run_audit_sql(self, sql: str) -> dict[str, Any]:
-        conn = sqlite3.connect(str(self.diff_mgr.db_path))
+        db_uri = self.diff_mgr.db_path.resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(db_uri, uri=True, timeout=10.0)
         conn.row_factory = sqlite3.Row
+        allowed_low = {t.lower() for t in ALLOWED_SQL_TABLES}
+
+        def _authorizer(
+            action: int, arg1: str | None, _arg2: str | None, _db: str | None, _trigger: str | None
+        ) -> int:
+            if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION):
+                return sqlite3.SQLITE_OK
+            if action == sqlite3.SQLITE_READ:
+                if arg1 is None or arg1.lower() in allowed_low:
+                    return sqlite3.SQLITE_OK
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_DENY
+
         try:
+            conn.execute("PRAGMA query_only = ON")
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.set_authorizer(_authorizer)
             rows = conn.execute(sql).fetchmany(50)
             return {"row_count": len(rows), "rows": [dict(r) for r in rows]}
         finally:
