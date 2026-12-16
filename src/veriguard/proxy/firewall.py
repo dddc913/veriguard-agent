@@ -320,7 +320,15 @@ class VeriGuardMCPFirewall:
 
     def _resolve_resource_allowed_roots(self, uri_str: str) -> list[list[str]]:
         """Apply configured file/resource allowed_roots sandboxes to file:// MCP resources/read calls."""
-        if not uri_str.strip().lower().startswith("file://"):
+        from urllib.parse import unquote
+
+        decoded = uri_str.strip()
+        for _ in range(8):
+            nxt = unquote(decoded)
+            if nxt == decoded:
+                break
+            decoded = nxt
+        if not decoded.strip().lower().startswith("file://"):
             return []
         seen: list[list[str]] = []
         for probe in ("read_resource", "read_file"):

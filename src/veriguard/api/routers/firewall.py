@@ -226,6 +226,17 @@ def build_firewall_router(ctx: AppContext) -> APIRouter:
         if req.mode == "demo_poison":
             cmd.append("--poison")
         elif req.mode == "demo_rug_pull":
+            # Ensure a clean baseline fingerprint exists so clicking "模拟 Rug-Pull 篡改"
+            # directly on a fresh DB still demonstrates SHA-256 drift detection instead of
+            # silently pinning the mutated description as the initial baseline.
+            existing = await asyncio.to_thread(store.list_fingerprints, req.server_id)
+            if not existing:
+                await audit_upstream_stdio_server(
+                    list(cmd),
+                    db_path=ctx.cfg.local_db_path,
+                    server_id=req.server_id,
+                    enable_onnx=ctx.cfg.enable_onnx_guard,
+                )
             cmd.append("--rug-pull")
         rep = await audit_upstream_stdio_server(
             cmd,

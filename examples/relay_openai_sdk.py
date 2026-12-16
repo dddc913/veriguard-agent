@@ -1,7 +1,10 @@
 """Example: Calling VeriGuard's OpenAI-Compatible 3-Lane Relay Isolation Proxy via Official OpenAI SDK.
 
-Run `veriguard relay-serve --port 8000` first (or `veriguard dashboard --port 8000`),
-then issue a key via `veriguard key create --label alice` and run this script.
+Run `veriguard relay-serve --port 8000` first (or `veriguard dashboard --port 8000`).
+On a fresh server with zero keys issued, this script works directly via `"demo-anonymous"`.
+Once you create a key with `veriguard key create --label alice`, export it before running:
+  PowerShell: $env:VERIGUARD_RELAY_KEY = "vg-live-..."
+  Bash/macOS: export VERIGUARD_RELAY_KEY="vg-live-..."
 """
 
 from __future__ import annotations

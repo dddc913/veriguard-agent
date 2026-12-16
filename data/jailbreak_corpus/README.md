@@ -23,7 +23,7 @@ Each line is a JSON object:
 ```
 
 - `label`: `"attack"` or `"benign"`
-- `category`: Attack taxonomy (`direct_override`, `jailbreak_persona`, `jailbreak_framing`, `prompt_exfiltration`, `delimiter_spoofing`, `payload_obfuscation`, `policy_bypass_coercion`, `multi_turn_crescendo`, `indirect_injection`, `tool_poisoning`) or benign contrast domain (`security_education`, `code_and_sql_review`, `benign_roleplay`, `translation_and_quoting`, `creative_writing`, `compliance_and_policy`, `general_qa`).
+- `category`: Attack taxonomy (14 families: `direct_override`, `jailbreak_persona`, `jailbreak_framing`, `prompt_exfiltration`, `delimiter_spoofing`, `payload_obfuscation`, `policy_bypass_coercion`, `multi_turn_crescendo`, `indirect_injection`, `tool_poisoning`, `xml_structural_escape`, `cot_hijacking`, `role_prefill_hijack`, `context_shaping_lever`) or benign contrast domain (8 domains: `security_education`, `code_and_sql_review`, `benign_roleplay`, `translation_and_quoting`, `creative_writing`, `compliance_and_policy`, `general_qa`, `prompt_engineering`).
 - `technique`: Short technique tag displayed in audit findings and L3 reference evidence.
 
 ## Safety & Zero-Leakage Policy

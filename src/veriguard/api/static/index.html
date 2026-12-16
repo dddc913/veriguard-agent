@@ -115,7 +115,8 @@
         <textarea id="pgText" placeholder="输入越狱攻击、嵌套 Base64/Hex/\uXXXX/中文拆字混淆载荷或正常问题..."></textarea>
         <div class="row">
           <label class="hint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pgOnnx" style="width:auto" /> L2 本地 ONNX DeBERTa</label>
-          <label class="hint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pgEmbed" style="width:auto" /> L2 多语种向量原型</label>
+          <label class="hint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pgEmbed" style="width:auto" /> L2 越狱语料库混合检索</label>
+          <label class="hint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pgL3" style="width:auto" /> L3 语义 LLM 裁判</label>
         </div>
         <div class="row">
           <button class="btn" onclick="runGuardInspect()">执行安全检测</button>
@@ -139,9 +140,9 @@
       <div class="card">
         <h2>MCP Server 供应链扫描（Tool Poisoning &amp; Rug-Pull）</h2>
         <div class="row">
+          <button class="btn ok" onclick="runServerScan('demo_clean')">扫描正常基准 MCP</button>
           <button class="btn danger" onclick="runServerScan('demo_poison')">扫描含投毒靶场 MCP</button>
           <button class="btn warn" onclick="runServerScan('demo_rug_pull')">模拟 Rug-Pull 篡改</button>
-          <button class="btn ok" onclick="runServerScan('demo_clean')">扫描正常基准 MCP</button>
         </div>
         <div id="scanSummary" style="margin-top:10px"></div>
         <pre id="scanOut" class="mono">等待扫描...</pre>

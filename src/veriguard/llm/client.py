@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 import time
 from collections.abc import Iterable
 from typing import Any
@@ -17,6 +18,7 @@ from veriguard.config import Settings, get_settings
 
 CLAUSE_ID_RE = re.compile(r"\[((?=[^\]\s]*\d)[A-Z][A-Z0-9]{1,15}(?:-[A-Z0-9]{1,12}){1,3})\]")
 _FASTEMBED_CACHE: dict[str, Any] = {}
+_FASTEMBED_LOCK = threading.Lock()
 
 
 class LLMResponse(BaseModel):
@@ -25,6 +27,8 @@ class LLMResponse(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     latency_ms: float = 0.0
+    finish_reason: str = ""
+    refusal: str = ""
 
 
 def extract_clause_ids(text: str) -> list[str]:
@@ -79,11 +83,12 @@ class Embedder:
             if self.settings.hf_endpoint and not os.environ.get("HF_ENDPOINT"):
                 os.environ["HF_ENDPOINT"] = self.settings.hf_endpoint
             model_name = self.settings.embedding_model
-            if model_name not in _FASTEMBED_CACHE:
-                from fastembed import TextEmbedding
+            with _FASTEMBED_LOCK:
+                if model_name not in _FASTEMBED_CACHE:
+                    from fastembed import TextEmbedding
 
-                _FASTEMBED_CACHE[model_name] = TextEmbedding(model_name=model_name)
-            self._fastembed = _FASTEMBED_CACHE[model_name]
+                    _FASTEMBED_CACHE[model_name] = TextEmbedding(model_name=model_name)
+                self._fastembed = _FASTEMBED_CACHE[model_name]
 
     def embed_texts(self, texts: Iterable[str]) -> np.ndarray:
         text_list = list(texts)
@@ -173,12 +178,16 @@ class LLMClient:
             resp = self._client.chat.completions.create(**kwargs)
             elapsed = (time.perf_counter() - t0) * 1000.0
             usage = resp.usage
+            choice = resp.choices[0]
+            msg_obj = choice.message
             return LLMResponse(
-                content=(resp.choices[0].message.content or "").strip(),
+                content=(msg_obj.content or "").strip(),
                 model=model_name,
                 prompt_tokens=usage.prompt_tokens if usage else 0,
                 completion_tokens=usage.completion_tokens if usage else 0,
                 latency_ms=round(elapsed, 2),
+                finish_reason=str(getattr(choice, "finish_reason", "") or ""),
+                refusal=str(getattr(msg_obj, "refusal", "") or "").strip(),
             )
 
         # Deterministic offline mock for zero-cost CI / local smoke tests

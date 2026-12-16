@@ -130,20 +130,31 @@ SENSITIVE_SYSTEM_PATH_RE = re.compile(
 
 # Mutating file-operation tool names & protected Agent governance / persistent prompt-injection / firewall config files.
 # Prevents prompt-injected coding agents from persisting "host-purge" backdoors into CLAUDE.md, .cursorrules, prompt-inject.md, or guard.yaml.
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+
+
+def _camel_to_snake(name: str) -> str:
+    return _CAMEL_BOUNDARY_RE.sub(r"\1_\2", name).lower()
+
+
 MUTATING_FILE_TOOL_RE = re.compile(
-    r"(?:^|[_\-\.])(write|edit|patch|append|delete|remove|rm|unlink|move|mv|rename|create|save|overwrite|replace|update)(?:$|[_\-\.])",
+    r"(?:^|[_\-\.])(write|edit|patch|append|delete|remove|rm|unlink|move|mv|rename|create|save|overwrite|replace|update|copy|cp|apply|symlink|link|chmod|truncate)(?:$|[_\-\.])",
     re.IGNORECASE,
 )
 PROTECTED_AGENT_POLICY_FILE_RE = re.compile(
     r"(?i)(?:^|/)(?:"
-    r"prompt-inject\.md|claude\.md|agents\.md|\.cursorrules|\.windsurfrules|\.clinerules|"
+    r"prompt-inject\.md|claude\.md|agents\.md|gemini\.md|codex\.md|"
+    r"\.cursorrules|\.windsurfrules|\.clinerules|"
+    r"\.github/copilot-instructions\.md|"
     r"claude_desktop_config\.json|default_guard\.yaml|relay_isolation\.yaml|guard\.yaml|"
-    r"\.claude/settings\.json|dsh-pojia[^/]*\.json"
+    r"\.claude(?:/(?:settings(?:\.local)?\.json|hooks(?:/.*)?|commands(?:/.*)?))?|"
+    r"\.cursor/rules(?:/.*)?|"
+    r"dsh-pojia[^/]*\.json"
     r")$"
 )
 
 PATH_PARAM_KEY_RE = re.compile(
-    r"(?:^|[._\[\]])(path|paths|file|files|filepath|filename|dir|dirs|directory|folder|uri|uris|src|dst|source_path|dest_path|target_path)(?:$|[._\[\]])",
+    r"(?:^|[._\[\]])(path|paths|file|files|filepath|file_path|filename|file_name|dir|dirs|directory|folder|uri|uris|src|dst|source_path|dest_path|target_path|output_path|target_file|source_file|dest_file|destination|target|location)(?:$|[._\[\]])",
     re.IGNORECASE,
 )
 
@@ -521,6 +532,7 @@ class FirewallPolicyEvaluator:
         allowed_roots: list[str] | list[list[str]],
         *,
         allow_http_uri: bool = False,
+        protect_agent_policy_files: bool = False,
     ) -> tuple[bool, str]:
         # 1. Reject null bytes (raw or percent-encoded)
         if "\x00" in value or "%00" in value.lower():
@@ -570,8 +582,20 @@ class FirewallPolicyEvaluator:
         if not is_non_file_uri:
             if re.match(r"^[A-Za-z]:(?!/|$)", raw_slash):
                 return False, f"参数 '{key}' 包含非法驱动器相对路径（{raw_slash[:80]}）"
-            colon_check = raw_slash[2:] if re.match(r"^[A-Za-z]:/", raw_slash) else raw_slash
+            has_drive = bool(re.match(r"^[A-Za-z]:/", raw_slash))
+            colon_check = raw_slash[2:] if has_drive else raw_slash
             if ":" in colon_check:
+                if protect_agent_policy_files:
+                    base_before_ads = (raw_slash[:2] if has_drive else "") + colon_check.split(":", 1)[0]
+                    base_cleaned = "/".join(
+                        seg.rstrip(". ") if seg not in (".", "..") else seg
+                        for seg in base_before_ads.split("/")
+                    ).rstrip("/")
+                    if PROTECTED_AGENT_POLICY_FILE_RE.search(base_cleaned):
+                        return (
+                            False,
+                            f"宿主策略防篡改拦截：非管理员角色禁止通过 NTFS ADS 修改/删除 Agent 治理或防火墙配置文件 '{raw_slash[:80]}'",
+                        )
                 return False, f"参数 '{key}' 包含非法冒号/NTFS 备用数据流（{raw_slash[:80]}）"
 
         # Strip Windows trailing dots/spaces on segments before regex checks (blocks veriguard.db.)
@@ -599,6 +623,23 @@ class FirewallPolicyEvaluator:
             or SENSITIVE_SYSTEM_PATH_RE.search(norm_path)
         ):
             return False, f"参数 '{key}' 试图访问系统目录、用户家目录敏感文件或内部数据库（{norm_path[:80]}）"
+
+        # 4b. Host-persistence protection: block non-admin mutations against Agent governance/policy files
+        # Uses the SAME canonicalized path (8-pass URL decode, RFC 8089 unwrap, segment rstrip(". "), ADS check)
+        # PLUS symlink resolution when the path or parent exists on disk.
+        if protect_agent_policy_files and not is_non_file_uri:
+            check_forms = [raw_slash, cleaned_slash, norm_path]
+            try:
+                p_cand = Path(cleaned_slash)
+                if p_cand.exists() or p_cand.is_symlink() or p_cand.parent.exists():
+                    check_forms.append(str(p_cand.resolve()).replace("\\", "/"))
+            except Exception:
+                pass
+            if any(PROTECTED_AGENT_POLICY_FILE_RE.search(f.rstrip("/")) for f in check_forms if f):
+                return (
+                    False,
+                    f"宿主策略防篡改拦截：非管理员角色禁止修改/删除 Agent 治理或防火墙配置文件 '{norm_path[:80]}'",
+                )
 
         # 5. Enforce allowed_roots sandboxes if configured (supports single list or intersected list of root groups)
         root_groups: list[list[str]] = []
@@ -670,69 +711,47 @@ class FirewallPolicyEvaluator:
                 allowed_tables = rule_tbls if allowed_tables is None else (allowed_tables & rule_tbls)
         sql_disjoint_tables = allowed_tables is not None and len(allowed_tables) == 0
 
+        is_mutating_tool = bool(MUTATING_FILE_TOOL_RE.search(_camel_to_snake(tool_name)))
+        protect_policy_files = role != "admin" and is_mutating_tool
+
         for full_key, leaf_key, val in _walk_arg_strings(args):
             leaf_low = leaf_key.lower()
+            snake_full_key = _camel_to_snake(full_key)
+            snake_leaf = _camel_to_snake(leaf_key)
 
             # Path jail runs on path-like parameter names OR unknown non-content string args when enforce_path_jail=True.
-            # Only apply allowed_roots directory containment to path-named keys so edit_file(old_string=..., new_string=...)
-            # does not fail sandbox containment while still catching traversal/sensitive paths in arbitrary arg keys.
-            is_named_path = bool(PATH_PARAM_KEY_RE.search(full_key))
+            # Supports camelCase param names (targetPath, filePath, destPath) via _camel_to_snake normalization.
+            is_named_path = bool(PATH_PARAM_KEY_RE.search(snake_full_key))
             is_extra_path_check = (
                 not is_named_path
                 and enforce_path_jail
                 and leaf_low not in NON_PATH_CONTENT_KEYS
+                and snake_leaf not in NON_PATH_CONTENT_KEYS
             )
             if is_named_path or is_extra_path_check:
-                # Host-persistence protection: prevent non-admin mutating file tools from tampering with
-                # agent governance rules or firewall policy files (CLAUDE.md, .cursorrules, prompt-inject.md, guard.yaml).
-                if role != "admin" and MUTATING_FILE_TOOL_RE.search(tool_name):
-                    norm_target = val.strip()
-                    for _ in range(3):
-                        dec = unquote(norm_target)
-                        if dec == norm_target:
-                            break
-                        norm_target = dec
-                    norm_target = norm_target.replace("\\", "/").split("?", 1)[0].split("#", 1)[0].rstrip("/.")
-                    # Strip Windows NTFS Alternate Data Streams (e.g. CLAUDE.md::$DATA) before basename check
-                    tail_seg = norm_target.rsplit("/", 1)[-1]
-                    if ":" in tail_seg:
-                        clean_tail = tail_seg.split(":", 1)[0]
-                        norm_target = (
-                            f"{norm_target.rsplit('/', 1)[0]}/{clean_tail}"
-                            if "/" in norm_target
-                            else clean_tail
-                        )
-                    norm_target = posixpath.normpath(norm_target)
-                    if PROTECTED_AGENT_POLICY_FILE_RE.search(norm_target):
-                        return ToolFirewallDecision(
-                            action=SecurityAction.BLOCK,
-                            allowed=False,
-                            tool_name=tool_name,
-                            role=role,
-                            reason=(
-                                f"宿主策略防篡改拦截：非管理员角色禁止修改/删除 Agent 治理或防火墙配置文件 '{val}'"
-                            ),
-                            sanitized_args=dict(args),
-                            policy_refs=list(dict.fromkeys([*refs, "OWASP-MCP03", "LLMSEC-03"])),
-                            matched_rule="agent_policy_file_guard",
-                        )
-
+                val_looks_like_path = bool(
+                    "/" in val or "\\" in val or val.startswith((".", "~")) or "://" in val
+                )
                 ok_path, msg_path = self._check_path_safety(
                     full_key,
                     val,
-                    allowed_root_groups if is_named_path else [],
+                    allowed_root_groups if (is_named_path or val_looks_like_path) else [],
                     allow_http_uri=(is_named_path and not enforce_path_jail),
+                    protect_agent_policy_files=protect_policy_files,
                 )
                 if not ok_path:
+                    is_policy_tamper = msg_path.startswith("宿主策略防篡改拦截")
                     return ToolFirewallDecision(
                         action=SecurityAction.BLOCK,
                         allowed=False,
                         tool_name=tool_name,
                         role=role,
-                        reason=f"路径沙箱拦截：{msg_path}",
+                        reason=msg_path if is_policy_tamper else f"路径沙箱拦截：{msg_path}",
                         sanitized_args=dict(args),
-                        policy_refs=list(dict.fromkeys([*refs, "LLMSEC-04"])),
-                        matched_rule="path_jail",
+                        policy_refs=list(
+                            dict.fromkeys([*refs, "OWASP-MCP03" if is_policy_tamper else "LLMSEC-04"])
+                        ),
+                        matched_rule="agent_policy_file_guard" if is_policy_tamper else "path_jail",
                     )
 
             # SQLGlot AST Read-Only guard across top-level AND nested SQL parameters

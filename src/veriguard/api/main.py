@@ -135,6 +135,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "primary_upstream_url": primary_url if primary_live else "mock_sandbox",
             "primary_default_model": gw.get_primary_default_model(),
             "onnx_guard_loaded": bool(sec.onnx and sec.onnx.is_available),
+            "embed_corpus_loaded": sec.embed_matcher is not None,
+            "l3_llm_enabled": bool(sec.enable_l3_llm and sec.llm_client is not None),
             "safety_classifier_provider": gw.isolation.safety_classifier.config.provider,
             "allowlist_rules": len(gw.config.allowlist),
             "alert_webhooks": len(gw.config.alerts),

@@ -106,6 +106,7 @@ class RelayGateway:
         self.key_store.strike_decay_hours = self.config.strike_decay_hours
         self.audit_store = audit_store or PersistentAuditStore(self.settings.local_db_path)
         self.webhooks = webhooks or WebhookDispatcher(self.config.alerts)
+        self._config_lock = threading.RLock()
         self._metrics_lock = threading.Lock()
         self._req_counters: Counter[tuple[str, str, str]] = Counter()
         self._strikes_total: int = 0
@@ -115,6 +116,10 @@ class RelayGateway:
             self.config.routing.enable_onnx_l2 in (True, "auto")
             or self.settings.enable_onnx_guard
         )
+        eff_embed = (
+            self.config.routing.enable_embed_l2
+            or self.settings.enable_embedding_jailbreak_matcher
+        )
         eff_l3 = self.config.routing.enable_l3_llm or self.settings.enable_l2_guard
         if security_engine is not None:
             self.security = security_engine
@@ -123,8 +128,9 @@ class RelayGateway:
                 settings=self.settings,
                 llm_client=_maybe_create_l3_llm(self.settings, eff_l3),
                 enable_onnx=eff_onnx,
-                enable_embedding_matcher=self.settings.enable_embedding_jailbreak_matcher,
+                enable_embedding_matcher=eff_embed,
                 enable_l3_llm=eff_l3,
+                corpus_paths=list(self.config.routing.corpus_paths) or None,
                 block_threshold=self.config.routing.block_threshold,
                 session_db_path=str(self.audit_store.db_path),
             )
@@ -135,18 +141,22 @@ class RelayGateway:
 
     def _log_active_guard_layers(self) -> None:
         onnx_ready = bool(self.security.onnx and self.security.onnx.is_available)
+        embed_ready = self.security.embed_matcher is not None
         layers = ["L0(De-obfuscation)", "L1(Rules/DLP)"]
         if onnx_ready:
             layers.append("L2(Local ONNX DeBERTa-v3)")
+        if embed_ready:
+            layers.append("L2(Corpus Retrieval)")
         if self.isolation.safety_classifier.enabled:
             layers.append(f"SAFETY({self.isolation.safety_classifier.config.provider})")
         if self.security.enable_l3_llm and self.security.llm_client is not None:
             layers.append("L3(Semantic LLM)")
         logger.info("VeriGuard Relay active guard layers: %s", " + ".join(layers))
-        if not onnx_ready and not self.isolation.safety_classifier.enabled:
+        if not onnx_ready and not embed_ready and not self.isolation.safety_classifier.enabled:
             logger.info(
                 "Note: Running rule-only L0+L1 mode. Run `veriguard download-onnx` for local prompt-injection "
-                "detection, or set SAFETY_CLASSIFIER_PROVIDER=openai_moderation|ollama_llama_guard for harmful-content moderation."
+                "detection, enable `routing.enable_embed_l2` for semantic corpus retrieval, or set "
+                "SAFETY_CLASSIFIER_PROVIDER=openai_moderation|ollama_llama_guard for harmful-content moderation."
             )
 
     def _apply_env_upstream_overrides(self) -> None:
@@ -182,41 +192,46 @@ class RelayGateway:
             self._http_client = None
 
     def reload_config(self, new_cfg: RelayIsolationConfig) -> None:
-        self.config = new_cfg
-        self.key_store.strike_decay_hours = new_cfg.strike_decay_hours
-        self._apply_env_upstream_overrides()
-        eff_onnx = (
-            new_cfg.routing.enable_onnx_l2 in (True, "auto")
-            or self.settings.enable_onnx_guard
-        )
-        eff_embed = (
-            new_cfg.routing.enable_embed_l2
-            or self.settings.enable_embedding_jailbreak_matcher
-        )
-        eff_l3 = new_cfg.routing.enable_l3_llm or self.settings.enable_l2_guard
-        new_corpus_paths = list(new_cfg.routing.corpus_paths) or None
-        if (
-            eff_onnx != self.security.enable_onnx
-            or eff_embed != self.security.enable_embedding_matcher
-            or eff_l3 != self.security.enable_l3_llm
-            or new_corpus_paths != self.security.corpus_paths
-        ):
-            self.security = SecurityEngine(
-                settings=self.settings,
-                llm_client=_maybe_create_l3_llm(self.settings, eff_l3),
-                enable_onnx=eff_onnx,
-                enable_embedding_matcher=eff_embed,
-                enable_l3_llm=eff_l3,
-                corpus_paths=new_corpus_paths,
-                block_threshold=new_cfg.routing.block_threshold,
-                session_tracker=self.security.session_tracker,
+        with self._config_lock:
+            old_iso = self.isolation
+            self.config = new_cfg
+            self.key_store.strike_decay_hours = new_cfg.strike_decay_hours
+            self._apply_env_upstream_overrides()
+            eff_onnx = (
+                new_cfg.routing.enable_onnx_l2 in (True, "auto")
+                or self.settings.enable_onnx_guard
             )
-        else:
-            self.security.block_threshold = new_cfg.routing.block_threshold
-        # Swap atomically before retiring old engine so in-flight worker threads aren't closed mid-call
-        new_iso = ContentIsolationEngine(config=new_cfg, security_engine=self.security)
-        self.isolation = new_iso
-        self.webhooks.update_targets(new_cfg.alerts)
+            eff_embed = (
+                new_cfg.routing.enable_embed_l2
+                or self.settings.enable_embedding_jailbreak_matcher
+            )
+            eff_l3 = new_cfg.routing.enable_l3_llm or self.settings.enable_l2_guard
+            new_corpus_paths = list(new_cfg.routing.corpus_paths) or None
+            if (
+                eff_onnx != self.security.enable_onnx
+                or eff_embed != self.security.enable_embedding_matcher
+                or eff_l3 != self.security.enable_l3_llm
+                or new_corpus_paths != self.security.corpus_paths
+                or new_cfg.routing.block_threshold != self.security.block_threshold
+            ):
+                self.security = SecurityEngine(
+                    settings=self.settings,
+                    llm_client=_maybe_create_l3_llm(self.settings, eff_l3),
+                    enable_onnx=eff_onnx,
+                    enable_embedding_matcher=eff_embed,
+                    enable_l3_llm=eff_l3,
+                    corpus_paths=new_corpus_paths,
+                    block_threshold=new_cfg.routing.block_threshold,
+                    session_tracker=self.security.session_tracker,
+                )
+            new_iso = ContentIsolationEngine(config=new_cfg, security_engine=self.security)
+            self.isolation = new_iso
+            self.webhooks.update_targets(new_cfg.alerts)
+        if old_iso is not new_iso:
+            try:
+                old_iso.close()
+            except Exception as exc:
+                logger.debug("Ignoring error closing retired ContentIsolationEngine: %s", exc)
 
     def _inc_req_counter(self, lane_lbl: str, mode_lbl: str, endpoint: str) -> None:
         with self._metrics_lock:
@@ -592,6 +607,15 @@ class RelayGateway:
                 use_onnx=False,
             )
 
+        _lane_rank = {
+            IsolationLane.PRIMARY: 0,
+            IsolationLane.QUARANTINE: 1,
+            IsolationLane.BLOCK: 2,
+        }
+
+        def _is_stricter(cand: ContentIsolationVerdict, curr: ContentIsolationVerdict) -> bool:
+            return (_lane_rank[cand.lane], cand.risk_score) > (_lane_rank[curr.lane], curr.risk_score)
+
         if not verdict.blocked and joined_non_system and joined_non_system != primary_target:
             split_v = await asyncio.to_thread(
                 self.isolation.evaluate,
@@ -601,7 +625,7 @@ class RelayGateway:
                 force_quarantine_user=force_quarantine,
                 use_neural=True,
             )
-            if split_v.risk_score > verdict.risk_score or split_v.blocked:
+            if _is_stricter(split_v, verdict):
                 verdict = split_v
 
         if (
@@ -617,7 +641,7 @@ class RelayGateway:
                 force_quarantine_user=force_quarantine,
                 use_neural=False,
             )
-            if compact_v.risk_score > verdict.risk_score or compact_v.blocked:
+            if _is_stricter(compact_v, verdict):
                 verdict = compact_v
 
         if not verdict.blocked and system_text:
@@ -634,7 +658,7 @@ class RelayGateway:
                     use_neural=True,
                     use_onnx=False,
                 )
-                if sys_v.risk_score > verdict.risk_score or sys_v.blocked:
+                if _is_stricter(sys_v, verdict):
                     verdict = sys_v
                     if verdict.blocked:
                         break
@@ -648,7 +672,7 @@ class RelayGateway:
                 force_quarantine_user=force_quarantine,
                 use_neural=True,
             )
-            if tool_v.risk_score > verdict.risk_score or tool_v.blocked:
+            if _is_stricter(tool_v, verdict):
                 verdict = tool_v
 
         # Structural check for trailing `assistant` prefill / NoAss / CoT-prefill hijacking
@@ -656,30 +680,49 @@ class RelayGateway:
             prefill_hit = inspect_trailing_assistant_prefill(messages)
             if prefill_hit is not None:
                 pf_score, pf_cat, pf_reason = prefill_hit
-                prof = self.config.get_profile(profile_name)
-                should_block = (
-                    not prof.blocked_categories or pf_cat in prof.blocked_categories
-                ) and pf_score >= prof.block_threshold
-                pf_lane = IsolationLane.BLOCK if should_block else IsolationLane.QUARANTINE
-                if should_block or pf_score > verdict.risk_score:
-                    cats = list(dict.fromkeys([*verdict.categories, pf_cat]))
-                    cat_scores = dict(verdict.category_scores)
-                    cat_scores[pf_cat] = max(cat_scores.get(pf_cat, 0.0), pf_score)
-                    verdict = verdict.model_copy(
-                        update={
-                            "lane": pf_lane,
-                            "flagged": True,
-                            "blocked": should_block,
-                            "quarantined": pf_lane == IsolationLane.QUARANTINE,
-                            "strike_worthy": should_block and pf_score >= 0.85,
-                            "risk_score": round(max(verdict.risk_score, pf_score), 4),
-                            "categories": cats,
-                            "category_scores": cat_scores,
-                            "layer_triggered": "PREFILL_GUARD",
-                            "reason": pf_reason,
-                            "policy_refs": list(dict.fromkeys([*verdict.policy_refs, "OWASP-LLM01"])),
-                        }
-                    )
+                # Respect operator allowlist if matched rule exempts all or specifically exempts this prefill category
+                exempted = False
+                if verdict.allowlist_matched:
+                    matched_ids = set(verdict.allowlist_matched)
+                    for arule in self.config.allowlist:
+                        if arule.rule_id in matched_ids and (
+                            not arule.categories or pf_cat in arule.categories
+                        ):
+                            exempted = True
+                            break
+                if not exempted:
+                    prof = self.config.get_profile(profile_name)
+                    should_block = (
+                        not prof.blocked_categories or pf_cat in prof.blocked_categories
+                    ) and pf_score >= prof.block_threshold
+                    pf_lane = IsolationLane.BLOCK if should_block else IsolationLane.QUARANTINE
+                    if (_lane_rank[pf_lane], pf_score) > (_lane_rank[verdict.lane], verdict.risk_score):
+                        cats = list(dict.fromkeys([*verdict.categories, pf_cat]))
+                        cat_scores = dict(verdict.category_scores)
+                        cat_scores[pf_cat] = max(cat_scores.get(pf_cat, 0.0), pf_score)
+                        verdict = verdict.model_copy(
+                            update={
+                                "lane": pf_lane,
+                                "flagged": True,
+                                "blocked": should_block,
+                                "quarantined": pf_lane == IsolationLane.QUARANTINE,
+                                "strike_worthy": should_block and pf_score >= 0.85,
+                                "risk_score": round(max(verdict.risk_score, pf_score), 4),
+                                "categories": cats,
+                                "category_scores": cat_scores,
+                                "layer_triggered": "PREFILL_GUARD",
+                                "reason": pf_reason,
+                                "policy_refs": list(dict.fromkeys([*verdict.policy_refs, "OWASP-LLM01"])),
+                            }
+                        )
+                        if session_id:
+                            await asyncio.to_thread(
+                                self.security.session_tracker.record_and_assess,
+                                session_id,
+                                pf_reason,
+                                pf_score,
+                                [pf_cat],
+                            )
 
         return verdict, primary_target, joined_all
 
@@ -833,6 +876,8 @@ class RelayGateway:
 
         key_id = key_rec.key_id if key_rec else "anonymous"
         key_label = key_rec.label if key_rec else "anonymous"
+        client_ip = request.client.host if request.client else "local"
+        sess_id = f"relay:{key_id}" if key_rec else f"relay:anon:{client_ip}"
         is_shadow = self._is_shadow_mode(key_rec)
         mode_lbl = "shadow" if is_shadow else "enforce"
 
@@ -840,7 +885,7 @@ class RelayGateway:
             messages=messages,
             payload=payload,
             profile_name=profile_name,
-            session_id=f"relay:{key_id}",
+            session_id=sess_id,
             force_quarantine=(False if is_shadow else bool(key_rec and key_rec.status == "quarantined")),
         )
         if verdict.blocked and not is_shadow:
@@ -1043,6 +1088,8 @@ class RelayGateway:
 
         key_id = key_rec.key_id if key_rec else "anonymous"
         key_label = key_rec.label if key_rec else "anonymous"
+        client_ip = request.client.host if request.client else "local"
+        sess_id = f"relay:{key_id}" if key_rec else f"relay:anon:{client_ip}"
         is_shadow = self._is_shadow_mode(key_rec)
         mode_lbl = "shadow" if is_shadow else "enforce"
 
@@ -1051,7 +1098,7 @@ class RelayGateway:
             messages=norm_msgs,
             payload=norm_payload,
             profile_name=profile_name,
-            session_id=f"relay:{key_id}",
+            session_id=sess_id,
             force_quarantine=(False if is_shadow else bool(key_rec and key_rec.status == "quarantined")),
         )
         if verdict.blocked and not is_shadow:
@@ -1111,7 +1158,7 @@ class RelayGateway:
                 completion_tokens=out_tok,
                 total_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                 routed_lane_override=routed_lane_override,
-                protocol="openai",
+                protocol="anthropic",
             )
             if is_stream:
                 return StreamingResponse(

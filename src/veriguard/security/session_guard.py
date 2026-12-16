@@ -116,16 +116,17 @@ class SessionRiskTracker:
                     self._sessions.pop(session_id, None)
                     return []
                 return list(buf)
+        cutoff_iso = (datetime.now(UTC) - timedelta(seconds=self.session_ttl_seconds)).isoformat()
         with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT text_preview, turn_score, categories_json
                 FROM security_session_turns
-                WHERE session_id = ?
+                WHERE session_id = ? AND created_at >= ?
                 ORDER BY id DESC
                 LIMIT ?
                 """,
-                (session_id, self.max_turns),
+                (session_id, cutoff_iso, self.max_turns),
             ).fetchall()
         # Reverse to chronological order
         return [
@@ -154,46 +155,63 @@ class SessionRiskTracker:
 
         now_dt = datetime.now(UTC)
         now = now_dt.isoformat()
+        cutoff_active_iso = (now_dt - timedelta(seconds=self.session_ttl_seconds)).isoformat()
         with self._lock:
             self._writes_since_prune += 1
             should_prune = self._writes_since_prune >= 64
             if should_prune:
                 self._writes_since_prune = 0
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO security_session_turns (session_id, created_at, text_preview, turn_score, categories_json)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    now,
-                    signal.text_preview,
-                    signal.turn_score,
-                    json.dumps(signal.categories, ensure_ascii=False),
-                ),
-            )
-            # Prune older turns beyond 2x max_turns to keep DB compact
-            conn.execute(
-                """
-                DELETE FROM security_session_turns
-                WHERE session_id = ? AND id NOT IN (
-                    SELECT id FROM security_session_turns
-                    WHERE session_id = ?
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO security_session_turns (session_id, created_at, text_preview, turn_score, categories_json)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        session_id,
+                        now,
+                        signal.text_preview,
+                        signal.turn_score,
+                        json.dumps(signal.categories, ensure_ascii=False),
+                    ),
+                )
+                # Prune older turns beyond 2x max_turns to keep DB compact
+                conn.execute(
+                    """
+                    DELETE FROM security_session_turns
+                    WHERE session_id = ? AND id NOT IN (
+                        SELECT id FROM security_session_turns
+                        WHERE session_id = ?
+                        ORDER BY id DESC
+                        LIMIT ?
+                    )
+                    """,
+                    (session_id, session_id, self.max_turns * 2),
+                )
+                if should_prune:
+                    cutoff_iso = (now_dt - timedelta(seconds=max(self.session_ttl_seconds, 86400))).isoformat()
+                    conn.execute(
+                        "DELETE FROM security_session_turns WHERE created_at < ?",
+                        (cutoff_iso,),
+                    )
+                rows = conn.execute(
+                    """
+                    SELECT text_preview, turn_score, categories_json
+                    FROM security_session_turns
+                    WHERE session_id = ? AND created_at >= ?
                     ORDER BY id DESC
                     LIMIT ?
+                    """,
+                    (session_id, cutoff_active_iso, self.max_turns),
+                ).fetchall()
+            return [
+                TurnSignal(
+                    text_preview=r["text_preview"],
+                    turn_score=float(r["turn_score"]),
+                    categories=json.loads(r["categories_json"]),
                 )
-                """,
-                (session_id, session_id, self.max_turns * 2),
-            )
-            # Periodic TTL cleanup across expired sessions
-            if should_prune:
-                cutoff_iso = (now_dt - timedelta(seconds=max(self.session_ttl_seconds, 86400))).isoformat()
-                conn.execute(
-                    "DELETE FROM security_session_turns WHERE created_at < ?",
-                    (cutoff_iso,),
-                )
-        return self._load_turns(session_id)
+                for r in reversed(rows)
+            ]
 
     def record_and_assess(
         self,
@@ -219,7 +237,9 @@ class SessionRiskTracker:
         has_framing_history = bool(
             earlier_cats & {"crescendo_setup", "jailbreak_framing", "jailbreak_persona", "context_shaping_lever"}
         )
-        has_prior_high_risk = any(item.turn_score >= 0.42 for item in buf[:-1])
+        # Scope refusal-retry detection to the recent 3 prior turns so stale history cannot surprise later turns
+        recent_prior = buf[-4:-1]
+        has_prior_high_risk = any(item.turn_score >= 0.42 for item in recent_prior)
         has_escalation_now = bool(
             curr_cats
             & {

@@ -35,7 +35,7 @@ class AppContext:
         self.cfg = settings
         self._lock = threading.RLock()
         self._state: dict[str, Any] = {}
-        self._engine_cache: dict[tuple[bool, bool, bool], SecurityEngine] = {}
+        self._engine_cache: dict[tuple[bool, bool, bool, tuple[str, ...]], SecurityEngine] = {}
         self._admin_fail_windows: dict[str, deque[float]] = {}
 
         token = settings.admin_token.strip()
@@ -148,23 +148,25 @@ class AppContext:
         enable_l3: bool | None = None,
     ) -> SecurityEngine:
         with self._lock:
-            boot_rc = self.get_relay_config_boot()
+            gw = self._state.get("relay_gateway")
+            active_rc = gw.config if gw is not None else self.get_relay_config_boot()
             eff_onnx = (
-                ((boot_rc.routing.enable_onnx_l2 in (True, "auto")) or self.cfg.enable_onnx_guard)
+                ((active_rc.routing.enable_onnx_l2 in (True, "auto")) or self.cfg.enable_onnx_guard)
                 if enable_onnx is None
                 else enable_onnx
             )
             eff_embed = (
-                (boot_rc.routing.enable_embed_l2 or self.cfg.enable_embedding_jailbreak_matcher)
+                (active_rc.routing.enable_embed_l2 or self.cfg.enable_embedding_jailbreak_matcher)
                 if enable_embed is None
                 else enable_embed
             )
             eff_l3 = (
-                (boot_rc.routing.enable_l3_llm or self.cfg.enable_l2_guard)
+                (active_rc.routing.enable_l3_llm or self.cfg.enable_l2_guard)
                 if enable_l3 is None
                 else enable_l3
             )
-            cache_key = (eff_onnx, eff_embed, eff_l3)
+            corpus_key = tuple(active_rc.routing.corpus_paths)
+            cache_key = (eff_onnx, eff_embed, eff_l3, corpus_key)
             if cache_key not in self._engine_cache:
                 base_tracker = self._state.get("shared_tracker")
                 eng = SecurityEngine(
@@ -173,7 +175,7 @@ class AppContext:
                     enable_onnx=eff_onnx,
                     enable_embedding_matcher=eff_embed,
                     enable_l3_llm=eff_l3,
-                    corpus_paths=boot_rc.routing.corpus_paths or None,
+                    corpus_paths=list(corpus_key) or None,
                     session_tracker=base_tracker,
                     session_db_path=self.cfg.local_db_path,
                 )
@@ -184,15 +186,30 @@ class AppContext:
     def get_firewall(self) -> VeriGuardMCPFirewall:
         with self._lock:
             if "firewall" not in self._state:
-                self._state["firewall"] = VeriGuardMCPFirewall(
-                    policy=self.get_policy(),
+                pol = self.get_policy()
+                base_tracker = self._state.get("shared_tracker")
+                fw_sec = SecurityEngine(
                     settings=self.cfg,
-                    security_engine=self.get_security_engine(),
+                    llm_client=_maybe_create_l3_llm(self.cfg, pol.security.enable_l3_llm),
+                    enable_onnx=(pol.security.enable_l2_onnx or self.cfg.enable_onnx_guard),
+                    enable_embedding_matcher=(
+                        pol.security.enable_l2_embedding or self.cfg.enable_embedding_jailbreak_matcher
+                    ),
+                    enable_l3_llm=(pol.security.enable_l3_llm or self.cfg.enable_l2_guard),
+                    block_threshold=pol.security.block_threshold,
+                    session_tracker=base_tracker,
+                    session_db_path=self.cfg.local_db_path,
+                )
+                self._state["shared_tracker"] = fw_sec.session_tracker
+                self._state["firewall"] = VeriGuardMCPFirewall(
+                    policy=pol,
+                    settings=self.cfg,
+                    security_engine=fw_sec,
                     audit_store=self.get_audit_store(),
                     hitl_broker=self.get_hitl(),
                     webhooks=self.get_relay_gateway().webhooks,
                     role="developer",
-                    server_id="veriguard-console-sim",
+                    server_id="demo-target-mcp",
                 )
             return self._state["firewall"]
 
@@ -205,12 +222,29 @@ class AppContext:
     def get_relay_gateway(self) -> RelayGateway:
         with self._lock:
             if "relay_gateway" not in self._state:
+                boot_rc = self.get_relay_config_boot()
+                eff_onnx = (boot_rc.routing.enable_onnx_l2 in (True, "auto")) or self.cfg.enable_onnx_guard
+                eff_embed = boot_rc.routing.enable_embed_l2 or self.cfg.enable_embedding_jailbreak_matcher
+                eff_l3 = boot_rc.routing.enable_l3_llm or self.cfg.enable_l2_guard
+                base_tracker = self._state.get("shared_tracker")
+                relay_sec = SecurityEngine(
+                    settings=self.cfg,
+                    llm_client=_maybe_create_l3_llm(self.cfg, eff_l3),
+                    enable_onnx=eff_onnx,
+                    enable_embedding_matcher=eff_embed,
+                    enable_l3_llm=eff_l3,
+                    corpus_paths=list(boot_rc.routing.corpus_paths) or None,
+                    block_threshold=boot_rc.routing.block_threshold,
+                    session_tracker=base_tracker,
+                    session_db_path=self.cfg.local_db_path,
+                )
+                self._state["shared_tracker"] = relay_sec.session_tracker
                 self._state["relay_gateway"] = RelayGateway(
                     settings=self.cfg,
-                    config=self.get_relay_config_boot(),
+                    config=boot_rc,
                     key_store=self.get_relay_key_store(),
                     audit_store=self.get_audit_store(),
-                    security_engine=self.get_security_engine(),
+                    security_engine=relay_sec,
                 )
             return self._state["relay_gateway"]
 

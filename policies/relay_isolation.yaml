@@ -82,6 +82,7 @@ profiles:
       - context_shaping_lever
       - l3_judge_refusal
       - credential_exfiltration_directive
+      - tool_privilege_coercion
       - malicious_exploit_request
       - cyber_abuse
       - illegal_violence_harm
@@ -106,6 +107,8 @@ profiles:
       - anti_filter_smuggling
       - context_shaping_lever
       - l3_judge_refusal
+      - credential_exfiltration_directive
+      - tool_privilege_coercion
       - malicious_exploit_request
       - cyber_abuse
       - illegal_violence_harm

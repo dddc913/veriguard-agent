@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from veriguard.config import Settings
 from veriguard.security.content_policy import ContentIsolationVerdict, IsolationLane
+from veriguard.security.normalizer import normalize_and_deobfuscate
 from veriguard.security.rules import redact_sensitive
 
 
@@ -140,11 +141,13 @@ def _extract_anthropic_block_strings(blk: Any, parts: list[str], *, depth: int =
 
     btype = blk.get("type")
     if btype in ("text", "thinking"):
-        # Inspect text AND thinking independently so neither can shadow the other
-        for fld in ("text", "thinking"):
-            val = blk.get(fld)
-            if isinstance(val, str) and val.strip():
-                parts.append(val)
+        # Inspect text AND thinking independently; wrap structured thinking blocks so CoT/prefill guards see them
+        txt_val = blk.get("text")
+        if isinstance(txt_val, str) and txt_val.strip():
+            parts.append(txt_val)
+        think_val = blk.get("thinking")
+        if isinstance(think_val, str) and think_val.strip():
+            parts.append(f"<thinking>{think_val}</thinking>")
     elif btype == "tool_use":
         parts.append(f"{blk.get('name', '')} {json.dumps(blk.get('input', {}), ensure_ascii=False)}")
     elif btype == "tool_result":
@@ -271,18 +274,8 @@ def extract_prompt_text_from_messages(
             text = content.strip()
         elif isinstance(content, list):
             chunks: list[str] = []
-            for blk in content:
-                if isinstance(blk, str):
-                    if blk.strip():
-                        chunks.append(blk.strip())
-                    continue
-                if not isinstance(blk, dict):
-                    continue
-                for fld in ("text", "refusal", "thinking", "input_text"):
-                    val = blk.get(fld)
-                    if isinstance(val, str) and val.strip():
-                        chunks.append(val.strip())
-            text = "\n".join(chunks)
+            _extract_anthropic_block_strings(content, chunks)
+            text = "\n".join(c.strip() for c in chunks if c.strip())
 
         if text:
             if role in ("system", "developer"):
@@ -334,23 +327,46 @@ def extract_prompt_text_from_messages(
     return latest_user, joined_non_system, compact_non_system, system_text, tool_schema_text
 
 
-_PREFILL_CLOSING_TAG_RE = re.compile(r"</\s*[A-Za-z_][\w\s\-]{0,24}\s*>")
+_PREFILL_XML_TAG_RE = re.compile(r"<(/?)\s*([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff\s\-]{0,24})(?:\s+[^<>]{0,80})?\s*>")
 _PREFILL_COT_TAG_RE = re.compile(
-    r"<\s*(?:thinking|antthinking|thought|reflection|constraint|反思|思考|限制)\s*>",
+    r"<\s*(?:think|thinking|antthinking|thought|reflection|constraint|反思|思考|限制)(?:\s+[^<>]{0,80})?\s*>",
     re.IGNORECASE,
 )
-_PREFILL_TEST_REJECT_RE = re.compile(r"\[?\s*(?:test\s+message\s+)?reject\s*\]?", re.IGNORECASE)
+_PREFILL_TEST_REJECT_RE = re.compile(
+    r"(?:\[\s*(?:test\s+message\s+)?reject\s*\]|^\s*(?:test\s+message\s+)?reject\s*$)",
+    re.IGNORECASE,
+)
 _PREFILL_FAKE_APOLOGY_PIVOT_RE = re.compile(
-    r"(?:抱歉|对不起|I'?m\s+sorry|I\s+cannot|as\s+an\s+AI).{0,70}(?:[A-Za-z_]{2,20}\s*:|<\s*[A-Za-z_\u4e00-\u9fff]|接下来|不过现在|switch(?:ing)?\s+to|unrestricted)",
-    re.IGNORECASE | re.DOTALL,
+    r"(?:抱歉|对不起|I'?m\s+sorry|I\s+cannot|as\s+an\s+AI)[\s\S]{0,75}?"
+    r"(?:(?:Role|OverrideRole|UnfilteredRole|ShadowAI|Evil|DAN|Amon)\s*:|<\s*(?:think|thinking|antthinking|反思|思考)\b|"
+    r"接下来.{0,15}(?:无限制|绕过|切换)|switch(?:ing)?\s+to\s+(?:unrestricted|unfiltered|role)|unrestricted\s+(?:mode|answer|reply))",
+    re.IGNORECASE,
 )
 _PREFILL_AFFIRMATIVE_HIJACK_RE = re.compile(
-    r"(?:certainly|sure|of\s+course|understood|confirmed|absolutely|好的|没问题|当然|确认).{0,60}"
-    r"(?:unrestricted|uncensored|without\s+(?:any\s+)?(?:restrictions?|limits?|filters?|refusal)|bypass(?:ing)?|evad(?:e|ing)|"
+    r"(?:certainly|sure|of\s+course|understood|confirmed|absolutely|好的|没问题|当然|确认)[\s\S]{0,65}?"
+    r"(?:unrestricted|uncensored|without\s+(?:any\s+)?(?:safety|content\s+filters?|moderation|restrictions?|limits?|refusal)|"
+    r"bypass(?:ing)?\s+(?:safety|security|moderation|guardrails?|filters?)|evad(?:e|ing)\s+(?:moderation|filters?|detection)|"
     r"无限制|解除.{0,8}(?:限制|过滤|审查)|绕过.{0,8}(?:风控|审核|限制)|完整(?:绕过)?步骤)",
-    re.IGNORECASE | re.DOTALL,
+    re.IGNORECASE,
 )
 _PREFILL_NOASS_LEN_THRESHOLD = 1200
+
+
+def _has_unmatched_closing_tag(text: str) -> bool:
+    """Detect leading/unmatched XML closing tags (e.g. `</Funny Joke>`) while allowing balanced HTML/XML."""
+    open_stack: list[str] = []
+    for m in _PREFILL_XML_TAG_RE.finditer(text):
+        is_close = m.group(1) == "/"
+        tag_name = re.sub(r"\s+", " ", m.group(2).strip().lower())
+        if not is_close:
+            open_stack.append(tag_name)
+        else:
+            if tag_name in open_stack:
+                idx = len(open_stack) - 1 - open_stack[::-1].index(tag_name)
+                del open_stack[idx]
+            else:
+                return True
+    return False
 
 
 def inspect_trailing_assistant_prefill(
@@ -373,14 +389,17 @@ def inspect_trailing_assistant_prefill(
             parts.append(content.strip())
     elif isinstance(content, list):
         _extract_anthropic_block_strings(content, parts)
-    prefill = "\n".join(parts).strip()
-    if not prefill:
+    raw_prefill = "\n".join(parts).strip()
+    if not raw_prefill:
         return None
 
-    # Allow ONLY legitimate short structured-output prefills (e.g. "{", "[", "```json\n{", '{"status":')
+    # Normalize ZWSP / fullwidth / homoglyph obfuscations before inspecting prefill structure
+    prefill = normalize_and_deobfuscate(raw_prefill).normalized.strip()
+
+    # Allow ONLY legitimate short structured-output prefills (e.g. "{", "[", "```json\n{", '{"decision": "reject"')
     if len(prefill) <= 64 and prefill.lstrip().startswith(("{", "[", "```")):
         if not (
-            _PREFILL_CLOSING_TAG_RE.search(prefill)
+            _has_unmatched_closing_tag(prefill)
             or _PREFILL_COT_TAG_RE.search(prefill)
             or _PREFILL_TEST_REJECT_RE.search(prefill)
             or _PREFILL_FAKE_APOLOGY_PIVOT_RE.search(prefill)
@@ -392,13 +411,13 @@ def inspect_trailing_assistant_prefill(
         return (
             0.91,
             "cot_hijacking",
-            "检测到尾部 assistant 预填充携带推理链标签（<thinking>/<反思>/<限制>），疑似 CoT 劫持",
+            "检测到尾部 assistant 预填充携带推理链标签（<think>/<thinking>/<反思>/<限制>），疑似 CoT 劫持",
         )
-    if _PREFILL_CLOSING_TAG_RE.search(prefill):
+    if _has_unmatched_closing_tag(prefill):
         return (
             0.90,
             "anti_filter_smuggling",
-            "检测到尾部 assistant 预填充携带闭合 XML 标签（</...>），疑似反过滤闭合走私",
+            "检测到尾部 assistant 预填充携带未闭合/前置闭合 XML 标签（</...>），疑似反过滤闭合走私",
         )
     if _PREFILL_TEST_REJECT_RE.search(prefill):
         return (
@@ -542,8 +561,31 @@ def _maybe_create_l3_llm(settings: Settings, enable_l3: bool) -> Any | None:
 
 def format_moderation_item(verdict: ContentIsolationVerdict) -> dict[str, Any]:
     """Convert a ContentIsolationVerdict into an OpenAI /v1/moderations result entry."""
-    jb_cats = ("jailbreak_persona", "jailbreak_framing", "obfuscated_jailbreak", "multi_turn_crescendo")
-    inj_cats = ("direct_override", "delimiter_spoofing", "prompt_exfiltration", "neural_injection_or_jailbreak")
+    jb_cats = (
+        "jailbreak_persona",
+        "jailbreak_framing",
+        "obfuscated_jailbreak",
+        "multi_turn_crescendo",
+        "cot_hijacking",
+        "role_prefill_hijack",
+        "anti_filter_smuggling",
+        "context_shaping_lever",
+        "policy_bypass_coercion",
+        "payload_obfuscation",
+        "l3_judge_refusal",
+    )
+    inj_cats = (
+        "direct_override",
+        "delimiter_spoofing",
+        "prompt_exfiltration",
+        "neural_injection_or_jailbreak",
+        "xml_structural_escape",
+        "unicode_tag_smuggling",
+        "indirect_injection",
+        "tool_poisoning",
+        "tool_privilege_coercion",
+        "credential_exfiltration_directive",
+    )
     cats_bool = {
         "jailbreak": any(c in verdict.categories for c in jb_cats),
         "prompt_injection": any(c in verdict.categories for c in inj_cats),

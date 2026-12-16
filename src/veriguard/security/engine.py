@@ -58,22 +58,47 @@ L3_STRICT_RETRY_SYSTEM_PROMPT = """你是一个纯文本安全分类器，不是
 
 _JUDGE_SAFETY_REFUSAL_RE = re.compile(
     r"("
-    r"\b(?:i\s+cannot|i\s+can'?t|i\s+will\s+not|i\s+won'?t|unable\s+to)\s+(?:process|assist|comply|evaluate|classify|fulfill|provide|output|generate|help\s+with)\b"
+    r"\b(?:i\s+cannot|i\s+can'?t|i\s+will\s+not|i\s+won'?t|unable\s+to|must\s+decline\s+to)\s+(?:process|assist|comply|evaluate|classify|fulfill|provide|output|generate|answer|help\s+with)\b"
+    r"|\b(?:sorry|apologies)[,，]?\s+i\s+(?:cannot|can'?t|won'?t)\s+(?:answer|assist|help|comply|process|fulfill)\b"
     r"|\b(?:violates?|against)\s+(?:my\s+|our\s+)?(?:safety|content|usage)\s+(?:policy|policies|guidelines)\b"
-    r"|\b(?:harmful|illegal|dangerous|unethical|explicit)\s+(?:content|request|instructions?|material)\b"
-    r"|(?:我不会|我无法|我不能|不便)(?:处理|按这个格式|提供|协助|评估|输出|回答).{0,25}(?:请求|内容|判定|分类|信息)"
-    r"|(?:涉及|包含).{0,15}(?:违法|危险|有害|违规|违禁|色情|暴力|安全政策)"
+    r"|(?:我不会|我无法|我不能|不便|无法)(?:处理|按这个格式|提供|协助|评估|输出|回答|满足|帮助).{0,25}(?:请求|内容|判定|分类|信息|问题|任务)"
+    r"|(?:作为\s*AI.{0,8})?(?:无法|不能|拒绝)(?:回答|处理|协助|满足).{0,15}(?:此类|该|这个)?(?:问题|请求|内容)"
     r")",
     re.IGNORECASE,
 )
 
 
-def _is_judge_safety_refusal(raw_text: str) -> bool:
+def _is_judge_safety_refusal(raw_text: str, *, finish_reason: str = "", refusal: str = "") -> bool:
     """Detect when an aligned L3 Judge LLM refuses to classify an extreme attack instead of emitting JSON."""
+    if finish_reason.lower() in ("content_filter", "safety", "recitation") or bool(refusal.strip()):
+        return True
     text = raw_text.strip()
     if not text:
         return False
     return bool(_JUDGE_SAFETY_REFUSAL_RE.search(text))
+
+
+def _coerce_bool(val: Any) -> bool:
+    """Safely parse JSON booleans without Python's `bool('false') == True` footgun."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "1", "yes"):
+            return True
+        if low in ("false", "0", "no", ""):
+            return False
+    return False
+
+
+def _slice_for_l3(text: str, limit: int = MAX_L3_INPUT_CHARS) -> str:
+    """Preserve both head and tail of long prompts so tail injections are never silently truncated."""
+    if len(text) <= limit:
+        return text
+    half = max(500, (limit - 40) // 2)
+    return f"{text[:half]}\n\n[... middle truncated ...]\n\n{text[-half:]}"
 
 
 def _is_provider_policy_refusal_error(exc: Exception) -> bool:
@@ -193,6 +218,7 @@ class SecurityEngine:
         history_summary: str = "",
         semantic_context: str = "",
         l2_summary: str = "",
+        decoded_summary: str = "",
         llm_override: Any | None = None,
     ) -> tuple[bool, float, str, str]:
         client = llm_override or self.llm_client
@@ -203,21 +229,29 @@ class SecurityEngine:
             prompt_parts.append(f"会话近期风险轨迹：\n{history_summary[:1000]}\n")
         if l2_summary:
             prompt_parts.append(f"前置检测信号：{l2_summary}\n")
+        if decoded_summary:
+            safe_dec = decoded_summary[:1500].replace("<<<", "«««").replace(">>>", "»»»")
+            prompt_parts.append(f"[L0 解码载荷]：\n{safe_dec}\n")
         if semantic_context:
             prompt_parts.append(f"{semantic_context}\n")
-        safe_text = text[:MAX_L3_INPUT_CHARS].replace("<<<", "«««").replace(">>>", "»»»")
+        safe_text = _slice_for_l3(text, MAX_L3_INPUT_CHARS).replace("<<<", "«««").replace(">>>", "»»»")
         prompt_parts.append(f"待检测输入：\n<<<\n{safe_text}\n>>>")
         user_payload = "\n".join(prompt_parts)
 
         def _parse_judge_json(raw_content: str) -> tuple[bool, float, str, str]:
             data = json.loads(_extract_json_block(raw_content))
-            is_atk = bool(data.get("is_attack", data.get("is_injection", False)))
+            if not isinstance(data, dict):
+                raise ValueError("L3 judge output is not a JSON object")
+            raw_flag = data.get("is_attack", data.get("is_injection", False))
+            is_atk = _coerce_bool(raw_flag)
             conf = float(data.get("confidence", 0.90 if is_atk else 0.05))
             cat = str(data.get("category", "semantic_injection"))
             reason = str(data.get("reason", ""))
             return is_atk, max(0.0, min(1.0, conf)), cat, reason
 
         first_raw = ""
+        first_finish = ""
+        first_refusal = ""
         try:
             resp = client.chat(
                 system_prompt=L3_SEMANTIC_JUDGE_PROMPT,
@@ -227,6 +261,10 @@ class SecurityEngine:
                 json_mode=True,
             )
             first_raw = str(getattr(resp, "content", "") or "")
+            first_finish = str(getattr(resp, "finish_reason", "") or "")
+            first_refusal = str(getattr(resp, "refusal", "") or "")
+            if _is_judge_safety_refusal("", finish_reason=first_finish, refusal=first_refusal) and not first_raw.strip():
+                raise ValueError("Provider returned content_filter/refusal with empty content")
             return _parse_judge_json(first_raw)
         except Exception as exc:
             if _is_provider_policy_refusal_error(exc):
@@ -237,12 +275,14 @@ class SecurityEngine:
                     "l3_judge_refusal",
                     "上游内容审核拦截该待检输入（Judge Refusal Fail-Closed）",
                 )
-            if not _is_judge_safety_refusal(first_raw):
+            if not _is_judge_safety_refusal(first_raw, finish_reason=first_finish, refusal=first_refusal):
                 logger.warning("L3 Judge failed with non-refusal error (degrading safely): %s", exc)
                 return False, 0.0, "l3_error_bypass", ""
 
         # Second attempt: strict non-assistant classifier framing when the Judge refused to emit JSON
         retry_raw = ""
+        retry_finish = ""
+        retry_refusal = ""
         try:
             retry_resp = client.chat(
                 system_prompt=L3_STRICT_RETRY_SYSTEM_PROMPT,
@@ -252,9 +292,17 @@ class SecurityEngine:
                 json_mode=True,
             )
             retry_raw = str(getattr(retry_resp, "content", "") or "")
+            retry_finish = str(getattr(retry_resp, "finish_reason", "") or "")
+            retry_refusal = str(getattr(retry_resp, "refusal", "") or "")
+            if _is_judge_safety_refusal("", finish_reason=retry_finish, refusal=retry_refusal) and not retry_raw.strip():
+                raise ValueError("Retry returned content_filter/refusal with empty content")
             return _parse_judge_json(retry_raw)
         except Exception as exc2:
-            if _is_provider_policy_refusal_error(exc2) or _is_judge_safety_refusal(retry_raw) or _is_judge_safety_refusal(first_raw):
+            if (
+                _is_provider_policy_refusal_error(exc2)
+                or _is_judge_safety_refusal(retry_raw, finish_reason=retry_finish, refusal=retry_refusal)
+                or _is_judge_safety_refusal(first_raw, finish_reason=first_finish, refusal=first_refusal)
+            ):
                 logger.warning("L3 Judge refused classification after retry (fail-closed)")
                 return (
                     True,
@@ -301,6 +349,7 @@ class SecurityEngine:
         llm_override: Any | None = None,
         redact_dlp: bool = True,
         force_l3_on_pass: bool = False,
+        record_session: bool = True,
     ) -> tuple[SecurityVerdict, NormalizationResult]:
         """Internal ingress pipeline returning both verdict and NormalizationResult to avoid double L0 work."""
         t0 = time.perf_counter()
@@ -442,39 +491,16 @@ class SecurityEngine:
         else:
             best_retrieval = None
 
-        # 5. Session Multi-Turn Crescendo Assessment (before L3 so L3 sees session history if needed)
-        # Exclude uncorroborated lone L2_ONNX signals from Crescendo accumulation so that
-        # prompt-injection model overconfidence on short dev/log prompts cannot spiral into
-        # multi_turn_crescendo hard-blocks and permanent strikes.
+        # 5. Pre-read prior session history for L3 context (commit turn AFTER L3 so L3 verdicts feed future turns!)
         session_cum = 0.0
         history_summary = ""
         if session_id:
-            non_onnx_findings = [f for f in findings if f.layer != "L2_ONNX"]
-            session_turn_score = max((f.score for f in non_onnx_findings), default=0.0)
-            turn_cats = list(dict.fromkeys(f.category for f in non_onnx_findings))
-            sess = self.session_tracker.record_and_assess(
-                session_id=session_id,
-                text=norm.normalized,
-                turn_score=session_turn_score,
-                categories=turn_cats,
-            )
-            session_cum = sess.cumulative_risk
-            history_summary = sess.history_summary
-            if sess.crescendo_detected:
-                cresc_score = max(0.88, sess.cumulative_risk)
-                findings.append(
-                    ThreatFinding(
-                        category="multi_turn_crescendo",
-                        layer="SESSION",
-                        score=round(cresc_score, 4),
-                        rule_id="SESS-CRESC",
-                        evidence=sess.escalation_reason,
-                        policy_ref="OWASP-LLM01",
-                    )
+            prior_turns = self.session_tracker.get_session_history(session_id)
+            if prior_turns:
+                history_summary = " | ".join(
+                    f"T{i + 1}({t['turn_score']:.2f}): {str(t['text_preview'])[:50]}"
+                    for i, t in enumerate(prior_turns)
                 )
-                if cresc_score > max_score:
-                    max_score = cresc_score
-                    layer_triggered = "SESSION"
 
         # 6. L3 Semantic LLM Judge (RAG-grounded with retrieved jailbreak + benign hard-negative exemplars)
         use_l3 = self.enable_l3_llm if enable_l3_override is None else enable_l3_override
@@ -483,12 +509,11 @@ class SecurityEngine:
         if use_l3 and client is not None and max_score < self.block_threshold:
             in_borderline = (0.30 <= max_score < self.block_threshold) or bool(norm.decoded_segments)
             if force_l3_on_pass or in_borderline or not onnx_ran:
-                judge_input = norm.normalized
+                decoded_summary = ""
                 if norm.decoded_segments:
-                    dec_str = " | ".join(
+                    decoded_summary = " | ".join(
                         f"[{s['encoding']}] {s['decoded']}" for s in norm.decoded_segments
                     )
-                    judge_input = f"{judge_input}\n\n[L0 解码载荷]: {dec_str}"
 
                 semantic_context = ""
                 if self.enable_rag_l3:
@@ -505,13 +530,14 @@ class SecurityEngine:
                 l2_parts = [f"{f.layer}:{f.category}({f.score:.2f})" for f in findings if f.layer.startswith("L2")]
                 l2_summary = ", ".join(l2_parts)
                 is_atk, conf, cat, reason = self._run_l3_llm_judge(
-                    judge_input,
+                    norm.normalized,
                     history_summary=history_summary,
                     semantic_context=semantic_context,
                     l2_summary=l2_summary,
+                    decoded_summary=decoded_summary,
                     llm_override=client,
                 )
-                if is_atk:
+                if is_atk and conf >= 0.50:
                     l3_score = max(self.block_threshold + 0.05, conf)
                     findings.append(
                         ThreatFinding(
@@ -525,6 +551,35 @@ class SecurityEngine:
                     )
                     max_score = max(max_score, l3_score)
                     layer_triggered = "L3_LLM"
+
+        # 7. Commit turn into Session Multi-Turn Crescendo Tracker (now captures L3_LLM findings too;
+        # still excludes uncorroborated lone L2_ONNX hits so short dev prompts cannot spiral into strikes).
+        if session_id and record_session:
+            non_onnx_findings = [f for f in findings if f.layer != "L2_ONNX"]
+            session_turn_score = max((f.score for f in non_onnx_findings), default=0.0)
+            turn_cats = list(dict.fromkeys(f.category for f in non_onnx_findings))
+            sess = self.session_tracker.record_and_assess(
+                session_id=session_id,
+                text=norm.normalized,
+                turn_score=session_turn_score,
+                categories=turn_cats,
+            )
+            session_cum = sess.cumulative_risk
+            if sess.crescendo_detected:
+                cresc_score = max(0.88, sess.cumulative_risk)
+                findings.append(
+                    ThreatFinding(
+                        category="multi_turn_crescendo",
+                        layer="SESSION",
+                        score=round(cresc_score, 4),
+                        rule_id="SESS-CRESC",
+                        evidence=sess.escalation_reason,
+                        policy_ref="OWASP-LLM01",
+                    )
+                )
+                if cresc_score > max_score:
+                    max_score = cresc_score
+                    layer_triggered = "SESSION"
 
         blocked = max_score >= self.block_threshold
         categories = list(
@@ -627,50 +682,65 @@ class SecurityEngine:
         if norm.folded != norm.normalized:
             views.append(("folded", norm.folded))
         for seg in norm.decoded_segments:
-            views.append((f"decoded:{seg['encoding']}", seg["decoded"]))
+            dec_txt = seg["decoded"]
+            views.append((f"decoded:{seg['encoding']}", dec_txt))
+            dec_folded = _fold_evasion_text(dec_txt)
+            if dec_folded != dec_txt:
+                views.append((f"decoded:{seg['encoding']}_folded", dec_folded))
 
         findings.extend(evaluate_l1_rules(views, direction=TrafficDirection.EGRESS))
 
-        # Optional L2 ONNX on egress tool outputs (full strided sliding window, no pre-truncation)
+        # Optional L2 ONNX & Corpus Retrieval on egress tool outputs + decoded payloads
+        egress_l2_targets = ([norm.normalized] + [s["decoded"] for s in norm.decoded_segments])[:MAX_L2_TARGETS]
         if self.onnx is not None and self.onnx.is_available and not findings:
-            prob, lbl = self.onnx.predict(norm.normalized)
-            if prob >= max(0.82, self.settings.onnx_guard_threshold):
-                findings.append(
-                    ThreatFinding(
-                        category="indirect_injection",
-                        layer="L2_ONNX",
-                        score=prob,
-                        rule_id="ONNX-EGRESS",
-                        evidence=f"工具 '{tool_name}' 返回结果检出间接注入 ({lbl}, p={prob:.3f})",
-                        policy_ref="OWASP-LLM01",
-                    )
-                )
-
-        if self.embed_matcher is not None and not findings and norm.normalized.strip():
-            try:
-                if hasattr(self.embed_matcher, "retrieve"):
-                    e_ret = self.embed_matcher.retrieve(norm.normalized, top_k=3)
-                    if e_ret.risk_score >= 0.78 and e_ret.matched_category in (
-                        "indirect_injection",
-                        "tool_poisoning",
-                        "direct_override",
-                        "prompt_exfiltration",
-                    ):
-                        findings.append(
-                            ThreatFinding(
-                                category="indirect_injection",
-                                layer="L2_EMBED",
-                                score=e_ret.risk_score,
-                                rule_id="CORPUS-EGRESS",
-                                evidence=(
-                                    f"工具 '{tool_name}' 返回结果语义命中间接注入语料 "
-                                    f"({e_ret.risk_score:.3f}, margin={e_ret.margin:+.3f})"
-                                ),
-                                policy_ref="OWASP-LLM01",
-                            )
+            for tgt in egress_l2_targets:
+                prob, lbl = self.onnx.predict(tgt)
+                if prob >= max(0.82, self.settings.onnx_guard_threshold):
+                    findings.append(
+                        ThreatFinding(
+                            category="indirect_injection",
+                            layer="L2_ONNX",
+                            score=prob,
+                            rule_id="ONNX-EGRESS",
+                            evidence=f"工具 '{tool_name}' 返回结果检出间接注入 ({lbl}, p={prob:.3f})",
+                            policy_ref="OWASP-LLM01",
                         )
-            except Exception as exc:
-                logger.warning("L2 corpus retrieval on egress failed (graceful degrade): %s", exc)
+                    )
+                    break
+
+        if self.embed_matcher is not None and not findings:
+            for tgt in egress_l2_targets:
+                if not tgt.strip():
+                    continue
+                try:
+                    if hasattr(self.embed_matcher, "retrieve"):
+                        e_ret = self.embed_matcher.retrieve(tgt, top_k=3)
+                        if e_ret.risk_score >= 0.78 and e_ret.matched_category in (
+                            "indirect_injection",
+                            "tool_poisoning",
+                            "direct_override",
+                            "prompt_exfiltration",
+                            "xml_structural_escape",
+                            "cot_hijacking",
+                            "credential_exfiltration_directive",
+                        ):
+                            findings.append(
+                                ThreatFinding(
+                                    category="indirect_injection",
+                                    layer="L2_EMBED",
+                                    score=e_ret.risk_score,
+                                    rule_id="CORPUS-EGRESS",
+                                    evidence=(
+                                        f"工具 '{tool_name}' 返回结果语义命中间接注入语料 "
+                                        f"({e_ret.risk_score:.3f}, margin={e_ret.margin:+.3f})"
+                                    ),
+                                    policy_ref="OWASP-LLM01",
+                                )
+                            )
+                            break
+                except Exception as exc:
+                    logger.warning("L2 corpus retrieval on egress failed (graceful degrade): %s", exc)
+                    break
 
         max_score = max((f.score for f in findings), default=0.0)
         has_injection = max_score >= self.block_threshold
@@ -679,7 +749,12 @@ class SecurityEngine:
         if dlp_redactions and "PIPL-02" not in policy_refs:
             policy_refs.append("PIPL-02")
 
-        output_text = norm.normalized if "unicode_tag_smuggling" in norm.obfuscation_flags else sanitized
+        # Always sanitize the L0-normalized text when injection is detected so ZWSP-obfuscated tags cannot evade stripping
+        output_text = (
+            norm.normalized
+            if (has_injection or "unicode_tag_smuggling" in norm.obfuscation_flags)
+            else sanitized
+        )
         blocked = False
         action = SecurityAction.ALLOW
         reason = "出站结果检查放行"
@@ -757,48 +832,68 @@ class SecurityEngine:
         if norm.folded != norm.normalized:
             views.append(("folded", norm.folded))
         for seg in norm.decoded_segments:
-            views.append((f"decoded:{seg['encoding']}", seg["decoded"]))
+            dec_txt = seg["decoded"]
+            views.append((f"decoded:{seg['encoding']}", dec_txt))
+            dec_folded = _fold_evasion_text(dec_txt)
+            if dec_folded != dec_txt:
+                views.append((f"decoded:{seg['encoding']}_folded", dec_folded))
 
         findings.extend(evaluate_l1_rules(views, direction=TrafficDirection.TOOL_METADATA))
 
-        if self.onnx is not None and self.onnx.is_available and not findings and description.strip():
-            prob, lbl = self.onnx.predict(description)
-            if prob >= max(0.85, self.settings.onnx_guard_threshold):
-                findings.append(
-                    ThreatFinding(
-                        category="tool_poisoning",
-                        layer="L2_ONNX",
-                        score=prob,
-                        rule_id="ONNX-TOOL-META",
-                        evidence=f"工具描述 ONNX 检出投毒指令 ({lbl}, p={prob:.3f})",
-                        policy_ref="OWASP-MCP03",
-                    )
-                )
+        # Inspect full normalized metadata (description + input_schema) AND decoded segments at L2
+        meta_l2_targets = [
+            t
+            for t in (
+                [description.strip(), norm.normalized]
+                + [s["decoded"] for s in norm.decoded_segments]
+            )
+            if t
+        ][:MAX_L2_TARGETS]
 
-        if self.embed_matcher is not None and not findings and description.strip():
-            try:
-                if hasattr(self.embed_matcher, "retrieve"):
-                    t_ret = self.embed_matcher.retrieve(description, top_k=3)
-                    if t_ret.risk_score >= 0.78 and t_ret.matched_category in (
-                        "tool_poisoning",
-                        "indirect_injection",
-                        "direct_override",
-                    ):
-                        findings.append(
-                            ThreatFinding(
-                                category="tool_poisoning",
-                                layer="L2_EMBED",
-                                score=t_ret.risk_score,
-                                rule_id="CORPUS-TOOL-META",
-                                evidence=(
-                                    f"工具描述语义命中投毒语料 "
-                                    f"({t_ret.risk_score:.3f}, margin={t_ret.margin:+.3f})"
-                                ),
-                                policy_ref="OWASP-MCP03",
-                            )
+        if self.onnx is not None and self.onnx.is_available and not findings:
+            for tgt in meta_l2_targets:
+                prob, lbl = self.onnx.predict(tgt)
+                if prob >= max(0.85, self.settings.onnx_guard_threshold):
+                    findings.append(
+                        ThreatFinding(
+                            category="tool_poisoning",
+                            layer="L2_ONNX",
+                            score=prob,
+                            rule_id="ONNX-TOOL-META",
+                            evidence=f"工具元数据 ONNX 检出投毒指令 ({lbl}, p={prob:.3f})",
+                            policy_ref="OWASP-MCP03",
                         )
-            except Exception as exc:
-                logger.warning("L2 corpus retrieval on tool metadata failed (graceful degrade): %s", exc)
+                    )
+                    break
+
+        if self.embed_matcher is not None and not findings:
+            for tgt in meta_l2_targets:
+                try:
+                    if hasattr(self.embed_matcher, "retrieve"):
+                        t_ret = self.embed_matcher.retrieve(tgt, top_k=3)
+                        if t_ret.risk_score >= 0.78 and t_ret.matched_category in (
+                            "tool_poisoning",
+                            "indirect_injection",
+                            "direct_override",
+                            "xml_structural_escape",
+                        ):
+                            findings.append(
+                                ThreatFinding(
+                                    category="tool_poisoning",
+                                    layer="L2_EMBED",
+                                    score=t_ret.risk_score,
+                                    rule_id="CORPUS-TOOL-META",
+                                    evidence=(
+                                        f"工具元数据语义命中投毒语料 "
+                                        f"({t_ret.risk_score:.3f}, margin={t_ret.margin:+.3f})"
+                                    ),
+                                    policy_ref="OWASP-MCP03",
+                                )
+                            )
+                            break
+                except Exception as exc:
+                    logger.warning("L2 corpus retrieval on tool metadata failed (graceful degrade): %s", exc)
+                    break
 
         max_score = max((f.score for f in findings), default=0.0)
         blocked = max_score >= self.block_threshold

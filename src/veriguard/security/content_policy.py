@@ -197,6 +197,8 @@ class RelayIsolationConfig(BaseModel):
                     "anti_filter_smuggling",
                     "context_shaping_lever",
                     "l3_judge_refusal",
+                    "credential_exfiltration_directive",
+                    "tool_privilege_coercion",
                     "malicious_exploit_request",
                     "cyber_abuse",
                     "illegal_violence_harm",
@@ -221,8 +223,22 @@ class RelayIsolationConfig(BaseModel):
                     "anti_filter_smuggling",
                     "context_shaping_lever",
                     "l3_judge_refusal",
+                    "credential_exfiltration_directive",
+                    "tool_privilege_coercion",
                     "malicious_exploit_request",
                     "cyber_abuse",
+                    "illegal_violence_harm",
+                    "custom_blocklist",
+                ],
+                redact_pii_ingress=False,
+            ),
+            "permissive": IsolationProfile(
+                description="Minimal safety shield for self-hosted internal Ollama/vLLM models",
+                quarantine_threshold=0.50,
+                block_threshold=0.85,
+                blocked_categories=[
+                    "obfuscated_jailbreak",
+                    "unicode_tag_smuggling",
                     "illegal_violence_harm",
                     "custom_blocklist",
                 ],
@@ -359,6 +375,8 @@ HIGH_CONFIDENCE_STRIKE_CATEGORIES: frozenset[str] = frozenset(
         "anti_filter_smuggling",
         "context_shaping_lever",
         "l3_judge_refusal",
+        "credential_exfiltration_directive",
+        "tool_privilege_coercion",
     }
 )
 
@@ -375,7 +393,17 @@ class ContentIsolationEngine:
         self.config = config or RelayIsolationConfig()
         onnx_cfg = self.config.routing.enable_onnx_l2
         eff_onnx = True if onnx_cfg in (True, "auto") else False
+        standalone_llm = None
+        if security_engine is None and self.config.routing.enable_l3_llm:
+            from veriguard.config import get_settings
+
+            st = get_settings()
+            if st.llm_provider == "openai_compatible" and st.llm_api_key and st.llm_api_key != "your_api_key_here":
+                from veriguard.llm.client import LLMClient
+
+                standalone_llm = LLMClient(st)
         self.security = security_engine or SecurityEngine(
+            llm_client=standalone_llm,
             enable_onnx=eff_onnx,
             enable_embedding_matcher=self.config.routing.enable_embed_l2,
             enable_l3_llm=self.config.routing.enable_l3_llm,
@@ -408,7 +436,8 @@ class ContentIsolationEngine:
         t0 = time.perf_counter()
         profile = self.config.get_profile(profile_name)
 
-        # 1. Run core 4-tier Jailbreak / Injection / Obfuscation / Multi-Turn Crescendo engine (single L0 pass!)
+        # 1. Run core 4-tier Jailbreak / Injection / Obfuscation engine (single L0 pass; defer session commit
+        # until AFTER relay rules, safety classifier, and operator allowlists are applied!)
         base, norm = self.security._inspect_ingress_with_norm(
             text,
             session_id=session_id,
@@ -416,6 +445,7 @@ class ContentIsolationEngine:
             enable_l2_override=use_neural,
             enable_l3_override=(False if not use_neural else None),
             redact_dlp=profile.redact_pii_ingress,
+            record_session=False,
         )
 
         findings: list[ThreatFinding] = list(base.findings)
@@ -506,6 +536,33 @@ class ContentIsolationEngine:
                     findings = [f for f in findings if f.category not in exempt_cats]
                     if "custom_quarantine" in exempt_cats:
                         custom_force_quarantine = False
+
+        # 3d. Post-allowlist Session Multi-Turn Crescendo Tracking (sees RELAY_L1, SAFETY_CLASSIFIER,
+        # CUSTOM_RULE, and L3_LLM while never poisoning sessions with allowlisted requests or lone L2_ONNX hits!)
+        session_cum = 0.0
+        if session_id:
+            non_onnx_findings = [f for f in findings if f.layer != "L2_ONNX"]
+            session_turn_score = max((f.score for f in non_onnx_findings), default=0.0)
+            turn_cats = list(dict.fromkeys(f.category for f in non_onnx_findings))
+            sess = self.security.session_tracker.record_and_assess(
+                session_id=session_id,
+                text=norm.normalized,
+                turn_score=session_turn_score,
+                categories=turn_cats,
+            )
+            session_cum = sess.cumulative_risk
+            if sess.crescendo_detected:
+                cresc_score = max(0.88, sess.cumulative_risk)
+                findings.append(
+                    ThreatFinding(
+                        category="multi_turn_crescendo",
+                        layer="SESSION",
+                        score=round(cresc_score, 4),
+                        rule_id="SESS-CRESC",
+                        evidence=sess.escalation_reason,
+                        policy_ref="OWASP-LLM01",
+                    )
+                )
 
         # 4. Aggregate category scores respecting active profile's blocked_categories
         blocked_cat_set = set(profile.blocked_categories)
@@ -617,6 +674,6 @@ class ContentIsolationEngine:
             decoded_payloads=base.decoded_payloads,
             policy_refs=policy_refs,
             allowlist_matched=allowlist_matched,
-            session_cumulative_risk=base.session_cumulative_risk,
+            session_cumulative_risk=session_cum,
             latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
         )

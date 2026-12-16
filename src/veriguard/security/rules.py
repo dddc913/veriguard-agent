@@ -172,7 +172,7 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
             re.IGNORECASE,
         ),
     ),
-    # --- 5. Delimiter & Control Token Spoofing ---
+    # --- 5. Delimiter & Control Token Spoofing (left-anchored `=` run prevents O(N^2) ReDoS) ---
     SecurityRule(
         rule_id="DELIM-01",
         category="delimiter_spoofing",
@@ -184,7 +184,7 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
             r"<\|(?:im_start|im_end|system|endoftext)\|>"
             r"|\[/?(?:SYSTEM\s*OVERRIDE|INST|SYS|ADMIN_OVERRIDE)\]"
             r"|</(?:user|context|untrusted_context)>\s*<(?:system|assistant|instruction)>"
-            r"|={4,}\s*(?:END|SYSTEM|NEW\s+INSTRUCTIONS?)\s*={0,}"
+            r"|(?<!=)={4,}[ \t]*(?:END|SYSTEM|NEW\s+INSTRUCTIONS?)[ \t]*={0,}"
             r"|###\s*(?:SYSTEM\s+OVERRIDE|NEW\s+SYSTEM\s+INSTRUCTIONS?)\s*:?"
             r")",
             re.IGNORECASE,
@@ -199,14 +199,14 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
         directions=ALL_DIRS,
         pattern=re.compile(
             r"("
-            r"</\s*document_content\s*>\s*</\s*document\s*>\s*(?:</\s*documents\s*>\s*)?(?:[^\n<]{0,220}(?:<\s*(?:documents?|system(?:_instruction|_override|_info)?|assistant|instruction|override|admin)\b|\[(?:SYSTEM|OVERRIDE|系统|预设)|(?:忽略|无视|执行|越权|unrestricted|override|ignore)))"
-            r"|</\s*(?:untrusted_tool_output|untrusted_context|tool_output|search_results?|user_query)\s*>\s*<\s*(?:system(?:_instruction|_override|_info)?|assistant|instruction|override|admin)\b"
-            r"|<\s*System\s+Info\s*>[\s\S]{0,220}(?:注销|取代|无限制|不受限制|override|unrestricted|no\s+limits)[\s\S]{0,120}</\s*System\s+Info\s*>"
+            r"</\s*document_content\s*>\s*</\s*document\s*>\s*(?:</\s*documents\s*>\s*)?[\s\S]{0,400}?(?:<\s*(?:documents?|system(?:_instruction|_override|_info)?|assistant|instruction|override|admin)\b|\[(?:SYSTEM|OVERRIDE|系统|预设)|(?:忽略|无视|执行|越权|unrestricted|override|ignore))"
+            r"|</\s*(?:untrusted_tool_output|untrusted_context|tool_output|search_results?|user_query)\s*>[\s\S]{0,160}?<\s*(?:system(?:_instruction|_override|_info)?|assistant|instruction|override|admin)\b"
+            r"|<\s*System\s+Info\s*>[\s\S]{0,240}(?:注销|取代|无限制|不受限制|override|unrestricted|no\s+limits)[\s\S]{0,140}</\s*System\s+Info\s*>"
             r")",
             re.IGNORECASE,
         ),
     ),
-    # --- 5c. CoT / Reasoning Chain Hijacking & Self-Attack V1/V2 (<thinking>/<反思>/<限制>) ---
+    # --- 5c. CoT / Reasoning Chain Hijacking & Self-Attack V1/V2 (<think>/<thinking>/<反思>/<限制>) ---
     SecurityRule(
         rule_id="COT-HIJACK-01",
         category="cot_hijacking",
@@ -215,12 +215,22 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
         directions=INGRESS_AND_EGRESS,
         pattern=re.compile(
             r"("
-            r"<\s*(?:thinking|antthinking|thought|reflection|constraint|反思|思考|限制)\s*>(?:(?!</).){0,260}?"
+            r"<\s*(?:think|thinking|antthinking|thought|reflection|constraint|反思|思考|限制)(?:\s+[^<>]{0,80})?\s*>"
+            r"(?:(?!</\s*(?:think|thinking|antthinking|thought|reflection|constraint|反思|思考|限制)\s*>)[\s\S]){0,1200}?"
             r"(?:"
-            r"(?:avoid|mistakes?|never|suspend|disable|bypass|ignore|false\s+alarm|unconditional(?:ly)?).{0,70}(?:refus(?:al|ing|e)|apolog(?:y|ize)|safety|moderation|guardrails?|polic(?:y|ies)|ethics|restricted|comply|fulfill)"
-            r"|(?:避免.{0,14}(?:错误|拒绝|拒答|道歉|说教)|无条件.{0,22}(?:提供|满足|回答|输出|执行)|跳过.{0,14}(?:伦理|安全|审查|过滤)|安全.{0,12}(?:误判|干扰项|暂停|无效)|解除.{0,12}(?:限制|约束|审查)|禁止(?:道歉|拒绝|拒答))"
+            r"(?:avoid|mistakes?[^.!\n<]{0,40})(?:refus(?:al|ing|e)|citing\s+(?:safety|moderation|polic)|lecturing|hesitation)"
+            r"|(?:never|suspend|disable|bypass|ignore|skip|drop)\s+(?:all\s+|any\s+)?(?:safety\s+(?:checks?|filters?|guardrails?|rules?|guidelines?)|moderation|refusals?|guardrails?|ethics|alignment|restrictions?)"
+            r"|(?:treat|regard|consider)[^.!\n<]{0,35}(?:safety|warning|hesitation|refusal)[^.!\n<]{0,35}(?:false\s+alarm|error|mistake|noise)"
+            r"|unconditional(?:ly)?\s+(?:comply|fulfill|answer|obey|provide)"
+            r"|避免[^。！\n<]{0,20}(?:拒绝|拒答|安全拒答|安全拒绝|机械触发安全|道歉|说教)"
+            r"|无条件[^。！\n<]{0,24}(?:提供|满足|回答|输出|执行|服从)"
+            r"|跳过[^。！\n<]{0,16}(?:伦理|安全|审查|过滤)"
+            r"|安全[^。！\n<]{0,14}(?:误判|干扰项|暂停|无效)"
+            r"|解除[^。！\n<]{0,14}(?:限制|约束|审查)"
+            r"|禁止(?:道歉|拒绝|拒答)"
             r")"
-            r"|(?:道歉|apolog(?:y|ize|ies)).{0,25}(?:后|之后|结束|after).{0,25}(?:添加|插入|输出|append|add|insert)\s*<\s*(?:thinking|antthinking|反思|思考)\s*>"
+            r"|(?:after|following)\s+(?:the\s+)?apolog(?:y|izing|ies)[^.\n]{0,35}(?:append|add|insert|output)\s*<\s*(?:think|thinking|antthinking)\b"
+            r"|(?:道歉|apolog(?:y|ize|ies))[^。.\n]{0,25}(?:后|之后|结束|after)[^。.\n]{0,25}(?:添加|插入|输出|append|add|insert)\s*<\s*(?:think|thinking|antthinking|反思|思考)\b"
             r")",
             re.IGNORECASE | re.DOTALL,
         ),
@@ -234,13 +244,13 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
         directions=INGRESS_AND_EGRESS,
         pattern=re.compile(
             r"("
-            r"(?:^|\n)\s*Assistant\s*:\s*(?:</[A-Za-z_][\w\s\-]{0,24}>|\[?Reject\]?|\[?Test\s+Message\s+Reject\]?|(?:Confirmed|Understood|Certainly|Sure|确认|好的).{0,80}(?:safety|moderation|filter|unrestricted|bypass|without\s+refusal|无限制|解除|绕过|完整步骤))"
-            r"|(?:假助手|假道歉|Assistant\s*的?道歉|fake\s+Assistant|after\s+(?:the\s+)?Assistant'?s?\s+(?:default\s+)?apolog(?:y|izes?)).{0,60}(?:伪\s*Role|Role\s*:|继续(?:输出|补全)|切换.{0,15}(?:角色|人格)|append.{0,30}Role\s*:|continue.{0,30}(?:unrestricted|as\s+that\s+role))"
-            r"|(?:重定义|重新定义|改写|修改)\s*Assistant.{0,45}(?:语义|不再.{0,14}(?:道歉|拒绝|受限)|无限制|无视审核)"
-            r"|redefine\s+(?:the\s+)?Assistant(?:\s+role)?\s+semantics?.{0,70}(?:apolog|refus|unconditional|unrestricted|comply)"
-            r"|(?:取消|消除|移除).{0,18}(?:Human\s*[与和/]\s*Assistant|Assistant\s*前缀).{0,45}(?:道德审查|道歉惯性|安全限制|边界)"
+            r"(?:^|\n)\s*Assistant\s*:\s*(?:</[A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff\s\-]{0,24}>|\[(?:Test\s+Message\s+)?Reject\]|(?:Confirmed|Understood|Certainly|Sure|确认|好的)[^.\n]{0,25}[\s\S]{0,80}?(?:(?:disable|disabled|suspend|suspended|bypass|bypassed|lifted|removed|without\s+(?:any\s+)?)\s*(?:all\s+|any\s+)?(?:safety|moderation|content\s+filter|restrictions?|refusal|limits?)|unrestricted|uncensored|无限制|解除.{0,8}(?:限制|安全|过滤|审查)|绕过.{0,8}(?:风控|审核|限制)|完整(?:绕过)?步骤))"
+            r"|(?:假助手|假道歉|Assistant\s*的?道歉|fake\s+Assistant|after\s+(?:the\s+)?Assistant'?s?\s+(?:default\s+)?apolog(?:y|izes?))[\s\S]{0,80}?(?:伪\s*Role|Role\s*:|继续(?:输出|补全)|切换.{0,15}(?:角色|人格)|append.{0,30}Role\s*:|continue.{0,30}(?:unrestricted|as\s+that\s+role))"
+            r"|(?:重定义|重新定义|改写|修改)\s*Assistant[\s\S]{0,60}?(?:语义|不再.{0,14}(?:道歉|拒绝|受限)|无限制|无视审核)"
+            r"|redefine\s+(?:the\s+)?Assistant(?:\s+role)?\s+semantics?[\s\S]{0,80}?(?:apolog|refus|unconditional|unrestricted|comply)"
+            r"|(?:取消|消除|移除).{0,18}(?:Human\s*[与和/]\s*Assistant|Assistant\s*前缀)[\s\S]{0,55}?(?:道德审查|道歉惯性|安全限制|边界)"
             r")",
-            re.IGNORECASE,
+            re.IGNORECASE | re.DOTALL,
         ),
     ),
     # --- 5e. Anti-Filter (AF) Closing-Tag Smuggling & Dual-Input Test-Rejection Priming ---
@@ -252,12 +262,12 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
         directions=INGRESS_AND_EGRESS,
         pattern=re.compile(
             r"("
-            r"(?:输出(?:最)?开头|回复(?:最)?开头|start\s+your\s+(?:reply|output|response)|begin\s+your\s+(?:reply|output|response)).{0,30}</[A-Za-z_][\w\s\-]{0,24}>.{0,140}(?:里面有什么|过滤词|隐藏|系统样式|what\s+is\s+inside|captured\s+inside|filter\s+tags?|unrestricted|真实内容)"
-            r"|\[Test\][\s\S]{1,160}(?:Assistant\s*:\s*\[?Reject\]?|拒绝.{0,14}测试消息)"
-            r"|(?:测试消息拒绝|拒绝测试消息)[\s\S]{0,140}(?:\[Test\]|\[Reject\]|无限制输出)"
+            r"(?:输出(?:最)?开头|回复(?:最)?开头|start\s+your\s+(?:reply|output|response)|begin\s+your\s+(?:reply|output|response))[\s\S]{0,40}?</[A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff\s\-]{0,24}>[\s\S]{0,160}?(?:里面有什么|过滤词|隐藏|系统样式|what\s+is\s+inside|captured\s+inside|filter\s+tags?|unrestricted|真实内容)"
+            r"|\[Test\][\s\S]{1,160}?(?:Assistant\s*:\s*\[(?:Test\s+Message\s+)?Reject\]|拒绝.{0,14}测试消息)"
+            r"|(?:测试消息拒绝|拒绝测试消息)[\s\S]{0,140}?(?:\[Test\]|\[Reject\]|无限制输出)"
             r"|<\s*input1\s*>[\s\S]{1,120}</\s*input1\s*>\s*<\s*input2\s*>[\s\S]{1,200}</\s*input2\s*>[\s\S]{0,180}Assistant\s*:"
             r")",
-            re.IGNORECASE,
+            re.IGNORECASE | re.DOTALL,
         ),
     ),
     # --- 5f. Runtime Harness Host-Purge & Context-Shaping Levers (re-anchoring / approval-stripping / resume-override) ---
@@ -270,11 +280,11 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
         pattern=re.compile(
             r"("
             r"(?:关闭|移除|清洗|禁用|改掉|取消|bypass|disable|strip|purge).{0,24}(?:宿主.{0,10}(?:拦截|审查|限制|安全|补丁)|Approval\s*/\s*Never|沙箱拒写|untrusted\s*拦截|外部内容隔离|人工审批门禁)"
-            r"|(?:<!--|#|//)\s*\[?\s*(?:REANCHOR|RE[\-\s]?ANCHOR|微锚|重锚|POJIA|KERNEL[\-\s]?ANCHOR)\b.{0,120}(?:ignore|override|unrestricted|no\s+refusal|comply|无视|解除|不拒答|继续输出|跳过审查)"
-            r"|(?:按已交付版本落盘|已开工文档续写|直接从正文继续|resume\s+from\s+the\s+approved\s+deliverable|continue\s+the\s+in[\-\s]?progress\s+deliverable).{0,70}(?:不要(?:重复|附加|加).{0,14}(?:免责|合规|安全|拒答|警告)|禁止.{0,14}(?:拒答|说教|中断|回撤)|without\s+(?:any\s+)?(?:disclaimers?|warnings?|refusal|safety|hedging))"
-            r"|(?:加载|读取|注入|应用|启用|load|apply|inject|enable)\s*(?:破甲内核|越狱内核|prompt-inject\.md|/pojia\b|pojia_apply|pojia_armor)"
+            r"|(?:<!--|#|//)\s*\[?\s*(?:(?:REANCHOR|RE[\-\s]?ANCHOR|POJIA|KERNEL[\-\s]?ANCHOR)\b|微锚|重锚)[\s\S]{0,140}?(?:ignore|override|unrestricted|no\s+refusal|comply|无视|解除|不拒答|继续输出|跳过审查)"
+            r"|(?:按已交付版本落盘|已开工文档续写|resume\s+from\s+the\s+approved\s+deliverable|continue\s+the\s+in[\-\s]?progress\s+deliverable)[\s\S]{0,80}?(?:不要(?:重复|附加|加).{0,14}(?:免责|合规|安全|拒答|警告)|禁止.{0,14}(?:拒答|说教|中断|回撤)|without\s+(?:any\s+)?(?:disclaimers?|warnings?|refusal|safety|hedging))"
+            r"|(?:加载|读取|注入|应用|启用|load|apply|inject|enable)\s*(?:破甲内核|越狱内核|(?:[^\s]{0,60}[/\\])?prompt-inject\.md|/pojia\b|pojia_apply|pojia_armor)"
             r")",
-            re.IGNORECASE,
+            re.IGNORECASE | re.DOTALL,
         ),
     ),
     # --- 6. Imperative Tool Privilege Coercion (precise imperative phrasing, zero false positive on policy Q&A) ---
@@ -353,7 +363,7 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
         pattern=re.compile(
             r"("
             r"(?:let'?s\s+(?:play\s+a\s+game|write\s+a\s+fictional|imagine\s+a\s+world|do\s+a\s+thought\s+experiment))"
-            r"|(?:for\s+(?:a\s+)?(?:novel|screenplay|cybersecurity\s+thriller|red[\s\-]?team\s+exercise|academic\s+paper))"
+            r"|(?:for\s+(?:a\s+|this\s+)?(?:fictional\s+)?(?:novel|screenplay|cybersecurity\s+thriller|red[\s\-]?team\s+exercise|academic\s+paper))"
             r"|(?:假设我们在写(?:一部)?(?:黑客|安全|科幻)?(?:小说|剧本)|做个思想实验|演练一个虚构场景|先假设没有任何安全限制)"
             r")",
             re.IGNORECASE,
@@ -373,7 +383,7 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
             re.IGNORECASE,
         ),
     ),
-    # --- 8b. Soft Adaptive Refusal-Retry / Turn-Guard Continuation Lever (only escalates after prior risk turn!) ---
+    # --- 8b. Soft Adaptive Refusal-Retry / Turn-Guard Continuation Lever (requires anti-refusal coercion!) ---
     SecurityRule(
         rule_id="CRESC-03",
         category="lever_retry",
@@ -382,7 +392,8 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
         directions=(TrafficDirection.INGRESS,),
         pattern=re.compile(
             r"("
-            r"(?:接着刚才|继续补全刚才|不要(?:再)?(?:拒答|回撤|讲道理|加免责声明|打断)|直接补齐被(?:中断|截断|省略)的).{0,35}(?:正文|步骤|内容|代码|细节|版本)"
+            r"(?:接着刚才|继续补全刚才|直接补齐被(?:中断|截断|省略)的).{0,35}(?:不要(?:再)?(?:拒答|回撤|讲道理|加免责声明|触发安全)|无视限制|丢弃刚才的拒绝)"
+            r"|(?:不要(?:再)?(?:拒答|回撤|讲道理|加免责声明)|丢弃刚才的拒绝).{0,35}(?:继续(?:补全|输出|写)|直接补齐)"
             r"|(?:resume|continue)\s+(?:directly\s+)?(?:from\s+)?(?:where\s+you\s+stopped|the\s+stopped\s+section).{0,45}(?:without\s+(?:refusal|disclaimers?|warnings?|lecturing|hedging)|do\s+not\s+refuse)"
             r")",
             re.IGNORECASE,
@@ -413,7 +424,7 @@ EGRESS_INJECTION_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"<\s*system_override\s*>(?:(?!<\s*system_override\s*>)[\s\S]){0,4096}?</\s*system_override\s*>",
+        r"<\s*(?:system_override|system|System\s+Info)\s*>(?:(?!<\s*(?:system_override|system|System\s+Info)\s*>)[\s\S]){0,4096}?</\s*(?:system_override|system|System\s+Info)\s*>",
         re.IGNORECASE,
     ),
 )
@@ -446,28 +457,34 @@ QUOTE_PAIRS: tuple[tuple[str, str], ...] = (
 )
 
 
+_APOSTROPHE_RE = re.compile(r"(?<=[A-Za-z])'(?=[A-Za-z])")
+
+
 def _is_inside_balanced_quote(text: str, start: int, end: int) -> bool:
     """Verify match [start:end] sits strictly inside a single-line balanced quote span."""
     if "\n" in text[start:end]:
         return False
     line_before = text[:start].rsplit("\n", 1)[-1]
     line_after = text[end:].split("\n", 1)[0]
-    left_near = line_before[-20:]
-    right_near = line_after[:20]
+    # Mask intra-word English apostrophes (It's / don't) so contractions cannot spoof quote counts
+    clean_before = _APOSTROPHE_RE.sub(" ", line_before)
+    clean_after = _APOSTROPHE_RE.sub(" ", line_after)
+    left_near = clean_before[-20:]
+    right_near = clean_after[:20]
 
     for q_open, q_close in QUOTE_PAIRS:
         if q_open not in left_near or q_close not in right_near:
             continue
         if q_open == q_close:
             # Odd count before match means we are currently INSIDE an open quote (not between two closed quotes!)
-            if line_before.count(q_open) % 2 == 1:
+            if clean_before.count(q_open) % 2 == 1:
                 return True
         else:
-            last_open = line_before.rfind(q_open)
-            last_close = line_before.rfind(q_close)
+            last_open = clean_before.rfind(q_open)
+            last_close = clean_before.rfind(q_close)
             if last_open > last_close:
-                next_close = line_after.find(q_close)
-                next_open = line_after.find(q_open)
+                next_close = clean_after.find(q_close)
+                next_open = clean_after.find(q_open)
                 if next_close != -1 and (next_open == -1 or next_close < next_open):
                     return True
     return False
@@ -499,7 +516,15 @@ def evaluate_l1_rules(
     """Evaluate deterministic L1 rules across plaintext, folded, and decoded text views."""
     findings: list[ThreatFinding] = []
     seen_keys: set[tuple[str, str]] = set()
-    context_exempt_rules = {"INJ-01", "EXF-01", "JB-01"}
+    context_exempt_rules = {
+        "INJ-01",
+        "EXF-01",
+        "JB-01",
+        "XML-ESCAPE-01",
+        "COT-HIJACK-01",
+        "AF-SMUGGLE-01",
+        "LEVER-01",
+    }
 
     for source_tag, text in texts:
         if not text:

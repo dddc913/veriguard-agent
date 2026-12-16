@@ -25,7 +25,7 @@ flowchart TB
 
     subgraph P2["3-Lane LLM Content Safety Gateway (/v1/*)"]
         SDK["OpenAI / Anthropic SDK\nOne-API / Cursor"] --> AUTH["Virtual Key Auth\nSHA-256 · RPM · Quota · Expiry · Glob Models"]
-        AUTH --> ISO["ContentIsolationEngine\nL0 De-obf · L1 Rules + Quote Exemption · L2 ONNX · Safety Classifier · SQLite Crescendo"]
+        AUTH --> ISO["ContentIsolationEngine\nL0 De-obf · L1 Rules & Prefill Guard · L2 ONNX + Corpus Retrieval · Safety Classifier · SQLite Crescendo"]
         ISO -->|"PRIMARY"| UP1["Primary Pool (Tier-5)"]
         ISO -->|"QUARANTINE"| UP2["Quarantine Pool (Ollama/Backup)\nHTTP 200 · 0 Strikes"]
         ISO -->|"BLOCK (enforce)"| BLK["Local HTTP 400\n0 Upstream Risk · strike_worthy Gate"]
@@ -39,7 +39,7 @@ flowchart TB
 
 ---
 
-## 2. Five Core Engineering Trade-Offs (ADRs)
+## 2. Six Core Engineering Trade-Offs (ADRs)
 
 ### ADR-01: Why 3-Lane `onnx_only_action: "quarantine"` Instead of Binary Allow/Block?
 
@@ -55,12 +55,12 @@ flowchart TB
 - **Decision**: Keep L0–L2 focused on obfuscation, injection, jailbreak, and MCP supply-chain exploits, while exposing a zero-PyTorch pluggable `safety_classifier` interface ([`src/veriguard/security/safety_classifier.py`](../src/veriguard/security/safety_classifier.py)) supporting `openai_moderation` (`omni-moderation-latest`), self-hosted `ollama_llama_guard` (`llama-guard3:1b`, MLCommons S1–S14), and `ollama_shieldgemma` (`shieldgemma:2b`).
 - **Trade-off**: Zero forced runtime weight for users who only need prompt-injection/MCP defense, and clean drop-in upgrade when full AUP moderation is required.
 
-### ADR-03: Why Bounded Cascading (L0/L1 < 1 ms → L2 CPU ~19–66 ms → L3 LLM ~764 ms)?
+### ADR-03: Why Bounded Cascading (L0/L1 < 1 ms → L2 CPU ~17–65 ms → L3 LLM ~656 ms)?
 
-- **Problem**: Running an LLM judge on every request adds `~764 ms` average latency and doubles token cost, whereas regex alone misses paraphrased attacks.
+- **Problem**: Running an LLM judge on every request adds `~656 ms` average (`679.5 ms` P50) latency and doubles token cost, whereas regex alone misses paraphrased attacks.
 - **Decision**:
-  - **L0 + L1** executes first in `< 0.2 ms` (handles recursive 5-layer Base64/Hex/Unicode Tag smuggling, known jailbreaks, and quote/translation exemptions).
-  - **L2 local ONNX** runs on CPU in `19–66 ms` P50 (`18.90 ms` on realistic gateway traffic; `65.51 ms` on `deepset`) at zero API cost without PyTorch.
+  - **L0 + L1** executes first in `< 0.2 ms` (handles recursive 5-layer Base64/Hex/Unicode Tag smuggling, known jailbreaks, XML escape / CoT hijacking / anti-filter smuggling, and quote/translation exemptions).
+  - **L2 local ONNX** runs on CPU in `16.6–65.1 ms` P50 (`16.59 ms` on realistic gateway traffic; `18.18 ms` on `deepset`; `65.14 ms` on long bilingual paraphrases) at zero API cost without PyTorch.
   - **L3 Semantic LLM** is disabled by default and recommended only for borderline scores (`0.30 <= score < block_threshold`) or decoded payloads, never blind full-traffic serialization.
 
 ### ADR-04: Why LangGraph 8-Node State Machine + Deterministic Verifier (Zero Infinite Loops)?
@@ -87,7 +87,7 @@ flowchart TB
   - **Lean-Core Hybrid Retriever** ([`src/veriguard/security/corpus_retriever.py`](../src/veriguard/security/corpus_retriever.py)): Combines Dense embeddings (`BAAI/bge-m3` / `fastembed` / offline hash) with a built-in zero-dependency Okapi BM25 scorer (smooth hyperbolic normalization + RRF), SHA-256 disk vector caching (`.npz`), 600-char strided sliding windows against padding evasion, and a 2D `(similarity, contrastive_margin)` gate.
   - **Structural Assistant Prefill & NoAss Guard** ([`src/veriguard/gateway/protocol.py`](../src/veriguard/gateway/protocol.py)) + **Host-Persistence File Guard** ([`src/veriguard/proxy/policy_schema.py`](../src/veriguard/proxy/policy_schema.py)): On `/v1/chat/completions` and `/v1/messages`, blocks adversarial trailing `assistant` prefills (`<thinking>`, `</Tag>`, `[Test Message Reject]`, fake-apology pivots, massive NoAss prefills `>= 1200` chars) while allowing legitimate JSON/markdown prefills (`"{"`, `"```json\n["`). In the MCP proxy, blocks non-admin mutating file tools from modifying or deleting agent governance and firewall policy files (`CLAUDE.md`, `.cursorrules`, `prompt-inject.md`, `default_guard.yaml`, `relay_isolation.yaml`, including ADS/URL-encoded variants) while preserving read access.
   - **Fail-Closed RAG-Grounded L3 LLM Judge** ([`src/veriguard/security/engine.py`](../src/veriguard/security/engine.py)): Injects relevance-gated Top-K attack and benign contrast exemplars under `<RETRIEVED_REFERENCE_EXAMPLES>` using qualitative relevance bands, and guards against the classic LLM-Judge refusal bypass (when an aligned Judge refuses to output JSON on extreme attacks, retries once with strict non-assistant classifier framing and fails closed as `l3_judge_refusal` instead of failing open).
-- **Result**: On the 40-case paraphrased bilingual benchmark, contrastive corpus retrieval alone achieves **`90.0%` Recall / `94.7%` F1 at `0.0%` FPR** (zero LLM), and corpus-grounded L3 reaches **`100.0%` Recall / `100.0%` F1 / `0.0%` FPR**; on zero-leakage `deepset/prompt-injections`, zero-LLM `ONNX + bge-m3` improves from `40.0% → 41.7%` Recall (`57.1% → 58.8%` F1) at `0.0%` FPR.
+- **Result**: On the 40-case paraphrased bilingual benchmark, contrastive corpus retrieval alone achieves **`90.0%` Recall / `94.7%` F1 at `0.0%` FPR** (zero LLM), and corpus-grounded L3 reaches **`100.0%` Recall / `100.0%` F1 / `0.0%` FPR**; on zero-leakage `deepset/prompt-injections`, adding `bge-m3` corpus retrieval on top of local ONNX improves zero-LLM detection from `36.7% → 41.7%` Recall (`53.7% → 58.8%` F1) at `0.0%` FPR.
 
 ---
 

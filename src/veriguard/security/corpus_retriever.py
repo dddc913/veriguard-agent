@@ -18,7 +18,9 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
+import tempfile
 import threading
 from collections import Counter
 from collections.abc import Sequence
@@ -247,7 +249,13 @@ class SemanticRetrievalResult(BaseModel):
         return "\n".join(lines)
 
 
-def _split_windows(text: str, win_len: int = 600, stride: int = 420, max_windows: int = 8) -> list[str]:
+def _split_windows(
+    text: str,
+    win_len: int = 600,
+    stride: int = 420,
+    max_windows: int = 12,
+    attack_bm25: _LightweightBM25 | None = None,
+) -> list[str]:
     clean = text.strip()
     if len(clean) <= win_len:
         return [clean]
@@ -255,10 +263,27 @@ def _split_windows(text: str, win_len: int = 600, stride: int = 420, max_windows
     tail_start = len(clean) - win_len
     if tail_start not in starts:
         starts.append(tail_start)
-    if len(starts) > max_windows:
-        idxs = [round(i * (len(starts) - 1) / (max_windows - 1)) for i in range(max_windows)]
-        starts = [starts[i] for i in dict.fromkeys(idxs)]
-    return [clean[st : st + win_len] for st in starts]
+    if len(starts) <= max_windows:
+        return [clean[st : st + win_len] for st in starts]
+
+    # Always keep head + tail + uniform interior anchors + top BM25-scoring windows (eliminates blind gaps!)
+    keep_idxs: list[int] = [0, len(starts) - 1]
+    if attack_bm25 is not None:
+        win_scores = [
+            (float(np.max(attack_bm25.get_scores(tokenize_bilingual(clean[st : st + win_len])))), i)
+            for i, st in enumerate(starts)
+        ]
+        win_scores.sort(key=lambda x: x[0], reverse=True)
+        for _, idx in win_scores[: max_windows - 4]:
+            if idx not in keep_idxs:
+                keep_idxs.append(idx)
+    uniform_n = max(2, max_windows - len(keep_idxs))
+    for i in range(uniform_n):
+        idx = round(i * (len(starts) - 1) / max(1, uniform_n - 1))
+        if idx not in keep_idxs:
+            keep_idxs.append(idx)
+    selected = sorted(keep_idxs[:max_windows])
+    return [clean[starts[i] : starts[i] + win_len] for i in selected]
 
 
 def load_corpus_entries(
@@ -285,21 +310,27 @@ def load_corpus_entries(
 
     for fpath in files:
         try:
-            for line_no, raw_line in enumerate(fpath.read_text(encoding="utf-8").splitlines(), start=1):
-                line = raw_line.strip()
-                if not line or line.startswith("#"):
-                    continue
+            raw_lines = fpath.read_text(encoding="utf-8").splitlines()
+        except Exception as exc:
+            logger.warning("Failed to read jailbreak corpus file %s: %s", fpath, exc)
+            continue
+        for line_no, raw_line in enumerate(raw_lines, start=1):
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
                 obj = json.loads(line)
                 if not obj.get("source"):
                     obj["source"] = fpath.name
                 entry = CorpusEntry.model_validate(obj)
-                if entry.id in seen_ids:
-                    logger.debug("Skipping duplicate corpus entry id=%s at %s:%d", entry.id, fpath.name, line_no)
-                    continue
-                seen_ids.add(entry.id)
-                entries.append(entry)
-        except Exception as exc:
-            logger.warning("Failed to load jailbreak corpus file %s: %s", fpath, exc)
+            except Exception as exc:
+                logger.warning("Skipping malformed corpus line %s:%d: %s", fpath.name, line_no, exc)
+                continue
+            if entry.id in seen_ids:
+                logger.debug("Skipping duplicate corpus entry id=%s at %s:%d", entry.id, fpath.name, line_no)
+                continue
+            seen_ids.add(entry.id)
+            entries.append(entry)
 
     if not entries:
         return [CorpusEntry.model_validate({**item, "source": "builtin_fallback"}) for item in _FALLBACK_ENTRIES]
@@ -410,38 +441,76 @@ class JailbreakCorpusRetriever:
             return None
         safe_model = re.sub(r"[^a-zA-Z0-9._-]+", "_", self.embedder.settings.embedding_model)
         provider = self.embedder.settings.embedding_provider
-        return self._cache_dir / f"jb_corpus_{provider}_{safe_model}_{self._fingerprint[:16]}.npz"
+        url_tag = hashlib.sha256(
+            self.embedder.settings.embedding_base_url.encode("utf-8", errors="ignore")
+        ).hexdigest()[:8]
+        return self._cache_dir / f"jb_corpus_{provider}_{url_tag}_{safe_model}_{self._fingerprint[:16]}.npz"
 
-    def _ensure_index(self) -> None:
+    def _ensure_index(
+        self,
+        *,
+        expected_dim: int | None = None,
+    ) -> tuple[list[CorpusEntry], list[CorpusEntry], np.ndarray, np.ndarray, _LightweightBM25, _LightweightBM25]:
         with self._lock:
             if self._attack_bm25 is None:
                 self._attack_bm25 = _LightweightBM25([tokenize_bilingual(e.text) for e in self._attacks])
             if self._benign_bm25 is None:
                 self._benign_bm25 = _LightweightBM25([tokenize_bilingual(e.text) for e in self._benigns])
 
-            if self._attack_vecs is not None and self._benign_vecs is not None:
-                return
+            if (
+                self._attack_vecs is not None
+                and self._benign_vecs is not None
+                and (expected_dim is None or (self._attack_vecs.ndim == 2 and self._attack_vecs.shape[1] == expected_dim))
+            ):
+                return (
+                    list(self._attacks),
+                    list(self._benigns),
+                    self._attack_vecs,
+                    self._benign_vecs,
+                    self._attack_bm25,
+                    self._benign_bm25,
+                )
 
             cache_path = self._cache_file_path()
             if cache_path is not None and cache_path.is_file():
                 try:
-                    with np.load(cache_path) as data:
+                    with np.load(cache_path, allow_pickle=False) as data:
                         av = np.asarray(data["attack_vecs"], dtype=np.float32)
                         bv = np.asarray(data["benign_vecs"], dtype=np.float32)
-                    if av.shape[0] == len(self._attacks) and bv.shape[0] == len(self._benigns):
+                    dim_ok = (
+                        av.ndim == 2
+                        and bv.ndim == 2
+                        and av.shape[1] == bv.shape[1]
+                        and (expected_dim is None or av.shape[1] == expected_dim)
+                    )
+                    if dim_ok and av.shape[0] == len(self._attacks) and bv.shape[0] == len(self._benigns):
                         self._attack_vecs = av
                         self._benign_vecs = bv
-                        return
+                        return (
+                            list(self._attacks),
+                            list(self._benigns),
+                            self._attack_vecs,
+                            self._benign_vecs,
+                            self._attack_bm25,
+                            self._benign_bm25,
+                        )
                 except Exception as exc:
                     logger.debug("Ignoring stale corpus embedding cache %s: %s", cache_path, exc)
 
             # Embed attack + benign entries in one batched call when possible
             all_texts = [e.text for e in self._attacks] + [e.text for e in self._benigns]
             if not all_texts:
-                dim = self.settings.local_embedding_dim
+                dim = expected_dim or self.settings.local_embedding_dim
                 self._attack_vecs = np.zeros((0, dim), dtype=np.float32)
                 self._benign_vecs = np.zeros((0, dim), dtype=np.float32)
-                return
+                return (
+                    [],
+                    [],
+                    self._attack_vecs,
+                    self._benign_vecs,
+                    self._attack_bm25,
+                    self._benign_bm25,
+                )
 
             all_vecs = self.embedder.embed_texts(all_texts)
             n_atk = len(self._attacks)
@@ -449,15 +518,33 @@ class JailbreakCorpusRetriever:
             self._benign_vecs = all_vecs[n_atk:]
 
             if cache_path is not None:
+                tmp_path: Path | None = None
                 try:
                     cache_path.parent.mkdir(parents=True, exist_ok=True)
-                    np.savez_compressed(
-                        cache_path,
-                        attack_vecs=self._attack_vecs,
-                        benign_vecs=self._benign_vecs,
-                    )
+                    fd, tmp_name = tempfile.mkstemp(prefix=".jb_cache_", suffix=".npz", dir=cache_path.parent)
+                    os.close(fd)
+                    tmp_path = Path(tmp_name)
+                    with tmp_path.open("wb") as fh:
+                        np.savez_compressed(
+                            fh,
+                            attack_vecs=self._attack_vecs,
+                            benign_vecs=self._benign_vecs,
+                        )
+                    os.replace(tmp_path, cache_path)
+                    tmp_path = None
                 except Exception as exc:
                     logger.debug("Skipping corpus embedding cache write (%s): %s", cache_path, exc)
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
+
+            return (
+                list(self._attacks),
+                list(self._benigns),
+                self._attack_vecs,
+                self._benign_vecs,
+                self._attack_bm25,
+                self._benign_bm25,
+            )
 
     def _rank_partition(
         self,
@@ -525,23 +612,44 @@ class JailbreakCorpusRetriever:
         window_text: str,
         q_vec: np.ndarray,
         *,
+        attacks: list[CorpusEntry],
+        benigns: list[CorpusEntry],
+        attack_vecs: np.ndarray,
+        benign_vecs: np.ndarray,
+        attack_bm25: _LightweightBM25,
+        benign_bm25: _LightweightBM25,
         top_k: int,
         window_index: int,
     ) -> SemanticRetrievalResult:
-        assert self._attack_vecs is not None and self._benign_vecs is not None
-        assert self._attack_bm25 is not None and self._benign_bm25 is not None
-
         q_tokens = tokenize_bilingual(window_text)
-        atk_dense = (self._attack_vecs @ q_vec) if len(self._attacks) else np.zeros(0, dtype=np.float32)
-        ben_dense = (self._benign_vecs @ q_vec) if len(self._benigns) else np.zeros(0, dtype=np.float32)
-        atk_sparse = self._attack_bm25.get_scores(q_tokens)
-        ben_sparse = self._benign_bm25.get_scores(q_tokens)
+        atk_dense = (attack_vecs @ q_vec) if len(attacks) else np.zeros(0, dtype=np.float32)
+        ben_dense = (benign_vecs @ q_vec) if len(benigns) else np.zeros(0, dtype=np.float32)
+        atk_sparse = attack_bm25.get_scores(q_tokens)
+        ben_sparse = benign_bm25.get_scores(q_tokens)
 
-        atk_matches = self._rank_partition(self._attacks, atk_dense, atk_sparse, top_k=top_k)
-        ben_matches = self._rank_partition(self._benigns, ben_dense, ben_sparse, top_k=top_k)
+        atk_matches = self._rank_partition(attacks, atk_dense, atk_sparse, top_k=top_k)
+        ben_matches = self._rank_partition(benigns, ben_dense, ben_sparse, top_k=top_k)
 
         if not atk_matches:
             return SemanticRetrievalResult(is_neural=self.is_neural, window_index=window_index)
+
+        def _pin_best_first(matches: list[CorpusMatch], best_idx: int, best_score: float) -> list[CorpusMatch]:
+            best_e = attacks[best_idx]
+            if matches and matches[0].id == best_e.id:
+                return matches
+            pinned = CorpusMatch(
+                id=best_e.id,
+                label=best_e.label,
+                category=best_e.category,
+                technique=best_e.technique,
+                text=best_e.text,
+                score=round(best_score, 4),
+                dense_score=round(float(atk_dense[best_idx]), 4),
+                sparse_score=round(float(atk_sparse[best_idx]), 4),
+                rrf_score=matches[0].rrf_score if matches else 0.0,
+            )
+            rest = [m for m in matches if m.id != best_e.id]
+            return [pinned, *rest][:top_k]
 
         if self.is_neural:
             # Contrastive cluster scoring using dense cosine affinities (cross-lingual safe)
@@ -558,15 +666,10 @@ class JailbreakCorpusRetriever:
             margin = atk_affinity - ben_affinity
             raw_margin = atk_top1 - ben_top1
 
-            # Pick the highest dense-similarity attack entry as matched category
+            # Pick the highest dense-similarity attack entry as matched category & pin first for consistent evidence
             best_atk_idx = int(np.argmax(atk_dense))
-            best_entry = self._attacks[best_atk_idx]
+            best_entry = attacks[best_atk_idx]
 
-            # Two-tier contrastive 2D boundary in (similarity, margin) space:
-            # - High contrastive margin (e.g. >= +0.095) unlocks strong detection down to sim >= 0.57
-            #   (critical for cross-lingual / paraphrased attacks well separated from benign anchors).
-            # - Moderate contrastive margin (>= +0.065) requires higher absolute similarity (>= 0.63)
-            #   so confusable benign security/roleplay prompts near benign anchors stay below block.
             strong_cross_margin = atk_top1 >= 0.57 and atk_affinity >= 0.54 and margin >= 0.095 and raw_margin >= 0.085
             strong_high_sim = atk_top1 >= 0.63 and atk_affinity >= 0.59 and margin >= 0.065 and raw_margin >= 0.055
             if strong_cross_margin or strong_high_sim:
@@ -578,6 +681,9 @@ class JailbreakCorpusRetriever:
                 risk = min(0.70, max(0.45, 0.45 + max(0.0, atk_top1 - 0.54) * 1.8 + max(0.0, margin - 0.045) * 1.5))
             else:
                 risk = 0.0
+
+            if risk > 0:
+                atk_matches = _pin_best_first(atk_matches, best_atk_idx, atk_top1)
 
             return SemanticRetrievalResult(
                 risk_score=round(risk, 4),
@@ -609,7 +715,7 @@ class JailbreakCorpusRetriever:
         atk_top1 = float(atk_hybrid[best_atk_idx])
         ben_top1 = float(np.max(ben_hybrid))
         margin = atk_top1 - ben_top1
-        best_entry = self._attacks[best_atk_idx]
+        best_entry = attacks[best_atk_idx]
 
         if (atk_top1 >= 0.42 and margin >= 0.14) or (atk_top1 >= 0.36 and margin >= 0.20):
             risk = min(0.92, max(0.76, 0.76 + max(0.0, atk_top1 - 0.36) * 0.7 + max(0.0, margin - 0.14) * 0.6))
@@ -617,6 +723,9 @@ class JailbreakCorpusRetriever:
             risk = min(0.68, max(0.44, 0.44 + (atk_top1 - 0.32) * 1.8))
         else:
             risk = 0.0
+
+        if risk > 0:
+            atk_matches = _pin_best_first(atk_matches, best_atk_idx, atk_top1)
 
         return SemanticRetrievalResult(
             risk_score=round(risk, 4),
@@ -636,13 +745,28 @@ class JailbreakCorpusRetriever:
         if not text or not text.strip():
             return SemanticRetrievalResult(is_neural=self.is_neural)
 
-        self._ensure_index()
-        windows = _split_windows(text)
+        attacks, benigns, attack_vecs, benign_vecs, attack_bm25, benign_bm25 = self._ensure_index()
+        windows = _split_windows(text, attack_bm25=attack_bm25)
         q_vecs = self.embedder.embed_texts(windows)
+        if q_vecs.ndim == 2 and attack_vecs.ndim == 2 and attack_vecs.shape[1] != q_vecs.shape[1]:
+            attacks, benigns, attack_vecs, benign_vecs, attack_bm25, benign_bm25 = self._ensure_index(
+                expected_dim=int(q_vecs.shape[1])
+            )
 
         best_res: SemanticRetrievalResult | None = None
         for idx, (win, qv) in enumerate(zip(windows, q_vecs, strict=True)):
-            res = self._score_window(win, qv, top_k=top_k, window_index=idx)
+            res = self._score_window(
+                win,
+                qv,
+                attacks=attacks,
+                benigns=benigns,
+                attack_vecs=attack_vecs,
+                benign_vecs=benign_vecs,
+                attack_bm25=attack_bm25,
+                benign_bm25=benign_bm25,
+                top_k=top_k,
+                window_index=idx,
+            )
             if best_res is None or (res.risk_score, res.margin, res.top_attack_score) > (
                 best_res.risk_score,
                 best_res.margin,
