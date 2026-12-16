@@ -7,9 +7,8 @@ from typing import Any
 
 import numpy as np
 
-from scripts.generate_sample_pdf import generate_vendor_sla_pdf
 from tests.conftest import make_offline_settings
-from veriguard.config import Settings
+from veriguard.config import PROJECT_ROOT, Settings
 from veriguard.kb.diff_engine import KnowledgeDiffManager
 from veriguard.kb.hybrid_store import MilvusHybridStore, Reranker
 from veriguard.kb.parser import ClauseRecord, load_corpus_clauses, parse_markdown_clauses
@@ -103,8 +102,9 @@ def test_pdf_table_header_inheritance_across_chunks() -> None:
         assert "| --- | --- | --- |" in chunk
 
 
-def test_pdf_parser_extracts_clauses_and_multipage_tables(tmp_path: Path) -> None:
-    pdf_path = generate_vendor_sla_pdf(tmp_path / "sla_annex.pdf")
+def test_pdf_parser_extracts_clauses_and_multipage_tables() -> None:
+    pdf_path = PROJECT_ROOT / "data" / "pdfs" / "16_vendor_sla_matrix.pdf"
+    assert pdf_path.exists(), f"Missing committed PDF fixture: {pdf_path}"
     records = parse_pdf_clauses(pdf_path, max_table_rows=6)
     ids = {r.clause_id for r in records}
     assert "SLA-01" in ids
