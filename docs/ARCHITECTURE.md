@@ -79,6 +79,15 @@ flowchart TB
   - **Single-Flight Cold-Start Audit + SHA-256 Pinning** ([`src/veriguard/proxy/firewall.py`](../src/veriguard/proxy/firewall.py) & [`transports.py`](../src/veriguard/proxy/transports.py)): Even if a client skips `tools/list` and jumps straight to `tools/call`, VeriGuard runs a single-flight audit of upstream tool metadata (`name`, `description`, `inputSchema`, `annotations`, `output_schema`), pins SHA-256 fingerprints in SQLite, and blocks mutated tools until explicitly re-pinned (`trust_updated_tool`).
   - **Policy-to-Guardrail Compiler** ([`src/veriguard/kb/policy_compiler.py`](../src/veriguard/kb/policy_compiler.py)): Deterministically compiles enterprise Markdown/PDF compliance clauses into Pydantic-validated `guard.yaml` rules with full `policy_refs` provenance.
 
+### ADR-06: Contrastive Jailbreak Corpus Retrieval & RAG-Grounded L3 Judging
+
+- **Problem**: Static regex rules miss paraphrased Chinese/English jailbreaks (`0/20` on `eval/semantic_jailbreak_eval.jsonl`), while single-model ONNX DeBERTa-v3 over-triggers on benign translation and compliance queries (`10%` FPR). Meanwhile, naive attack-only embedding similarity suffers false positives whenever legitimate security/code questions share vocabulary with attacks.
+- **Decision**:
+  - **Curated Bilingual Corpus + Hard Negatives** ([`data/jailbreak_corpus/`](../data/jailbreak_corpus/)): Pairs 116 adversarial exemplars across 10 attack families with 62 confusable benign hard negatives (security education, SQL/code review, normal roleplay, translation/quoting, compliance Q&A), hot-extensible via `veriguard corpus add` or `routing.corpus_paths`.
+  - **Lean-Core Hybrid Retriever** ([`src/veriguard/security/corpus_retriever.py`](../src/veriguard/security/corpus_retriever.py)): Combines Dense embeddings (`BAAI/bge-m3` / `fastembed` / offline hash) with a built-in zero-dependency Okapi BM25 scorer via RRF, SHA-256 disk vector caching (`.npz`), 600-char strided sliding windows against padding evasion, and a 2D `(similarity, contrastive_margin)` gate.
+  - **RAG-Grounded L3 LLM Judge**: When L3 runs, relevance-gated Top-K attack and benign contrast exemplars are injected under `<RETRIEVED_REFERENCE_EXAMPLES>` using qualitative relevance bands (avoiding raw cosine decimals like `0.53` that smaller LLMs misread as low probabilities).
+- **Result**: On the 40-case paraphrased bilingual benchmark, contrastive corpus retrieval alone achieves **`90.0%` Recall / `94.7%` F1 at `0.0%` FPR** (zero LLM), and corpus-grounded L3 reaches **`100.0%` Recall / `100.0%` F1 / `0.0%` FPR**; on zero-leakage `deepset/prompt-injections`, zero-LLM `ONNX + bge-m3` improves from `40.0% → 41.7%` Recall (`57.1% → 58.8%` F1) at `0.0%` FPR.
+
 ---
 
 ## 3. Security Trust Boundaries

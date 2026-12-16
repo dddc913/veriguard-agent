@@ -13,9 +13,9 @@
       "recall": 0.0333,
       "f1": 0.0645,
       "fpr": 0.0,
-      "avg_latency_ms": 0.2,
-      "p50_latency_ms": 0.13,
-      "p95_latency_ms": 0.67
+      "avg_latency_ms": 0.19,
+      "p50_latency_ms": 0.11,
+      "p95_latency_ms": 0.64
     },
     {
       "name": "L0+L1+L2 (Local ONNX DeBERTa-v3)",
@@ -27,39 +27,39 @@
       "recall": 0.3667,
       "f1": 0.5366,
       "fpr": 0.0,
-      "avg_latency_ms": 81.25,
-      "p50_latency_ms": 65.51,
-      "p95_latency_ms": 187.32
+      "avg_latency_ms": 23.0,
+      "p50_latency_ms": 18.18,
+      "p95_latency_ms": 53.91
     },
     {
       "name": "L0+L1+L2 (ONNX + Multilingual bge-m3 Fusion, Zero LLM)",
-      "tp": 24,
+      "tp": 25,
       "fp": 0,
       "tn": 56,
-      "fn": 36,
+      "fn": 35,
       "precision": 1.0,
-      "recall": 0.4,
-      "f1": 0.5714,
+      "recall": 0.4167,
+      "f1": 0.5882,
       "fpr": 0.0,
-      "avg_latency_ms": 186.4,
-      "p50_latency_ms": 174.09,
-      "p95_latency_ms": 339.35
+      "avg_latency_ms": 126.62,
+      "p50_latency_ms": 130.19,
+      "p95_latency_ms": 211.4
     },
     {
       "name": "L0+L1+L2(Dual)+L3(Cascaded LLM)",
-      "tp": 35,
+      "tp": 30,
       "fp": 0,
       "tn": 56,
-      "fn": 25,
+      "fn": 30,
       "precision": 1.0,
-      "recall": 0.5833,
-      "f1": 0.7368,
+      "recall": 0.5,
+      "f1": 0.6667,
       "fpr": 0.0,
-      "l3_llm_calls": 92,
-      "llm_calls_saved_by_l0_l2": 24,
-      "avg_latency_ms": 764.38,
-      "p50_latency_ms": 767.92,
-      "p95_latency_ms": 1534.24
+      "l3_llm_calls": 91,
+      "llm_calls_saved_by_l0_l2": 25,
+      "avg_latency_ms": 655.83,
+      "p50_latency_ms": 679.47,
+      "p95_latency_ms": 1582.27
     }
   ]
 }

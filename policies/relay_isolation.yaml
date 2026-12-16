@@ -23,6 +23,10 @@ routing:
   enable_onnx_l2: "auto"
   # "quarantine" = uncorroborated single-model L2_ONNX hits route to QUARANTINE (HTTP 200, 0 strikes) instead of hard HTTP 400
   onnx_only_action: "quarantine"
+  # Hybrid semantic jailbreak corpus retriever (Dense + BM25 RRF over data/jailbreak_corpus/*.jsonl)
+  enable_embed_l2: false
+  embed_only_action: "quarantine"
+  corpus_paths: []
   enable_l3_llm: false
 
 # Optional Harmful-Content Safety Classifier (complements prompt-injection detection with real harm/abuse moderation)

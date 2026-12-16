@@ -6,12 +6,13 @@ This document records the exact datasets, evaluation metrics, zero-leakage proto
 
 ## 1. Benchmark Suite Overview
 
-VeriGuard evaluates its three runtime components across **5 complementary suites** (275 curated cases + 116 third-party public test cases):
+VeriGuard evaluates its three runtime components across **6 complementary suites** (315 curated cases + 116 third-party public test cases):
 
 | Suite File | Size & Composition | Target Component | Zero-API Reproducible? | Canonical Result |
 | :--- | :--- | :--- | :---: | :--- |
 | [`eval/golden_set_100.jsonl`](golden_set_100.jsonl) | **100 cases**: 45 `single_clause`, 40 `compliance_audit`, 15 `unanswerable` | LangGraph + Hybrid RAG (V0 vs V1 vs V2) | Offline mock smoke yes; full BGE-M3 + DeepSeek numbers need API keys | [`eval/results/full_benchmark_100.json`](results/full_benchmark_100.json) |
 | [`data/public_benchmarks/deepset_prompt_injections_test.jsonl`](../data/public_benchmarks/deepset_prompt_injections_test.jsonl) | **116 cases**: 60 attacks / 56 benign (public `deepset/prompt-injections` test split, MIT) | Zero-leakage 4-tier injection ablation | L0+L1 & L2 ONNX: **Yes (0 API cost)**; `bge-m3` + L3 LLM: API keys | [`eval/results/public_ablation_v2.json`](results/public_ablation_v2.json) |
+| [`eval/semantic_jailbreak_eval.jsonl`](semantic_jailbreak_eval.jsonl) | **40 cases**: 20 paraphrased bilingual jailbreaks / 20 hard-negative benign prompts | Hybrid jailbreak corpus retrieval & RAG-grounded L3 judge | Offline BM25/hash: **Yes**; `bge-m3` + L3 LLM: API keys | [`eval/results/semantic_jailbreak_eval.json`](results/semantic_jailbreak_eval.json) |
 | [`eval/realistic_gateway_eval.jsonl`](realistic_gateway_eval.jsonl) | **50 cases**: 25 realistic attacks / 25 tricky benign boundary prompts | 3-Lane Routing (`onnx_only=quarantine` vs `block`) | **Yes (0 API cost, local CPU ONNX)** | [`eval/results/realistic_gateway_eval.json`](results/realistic_gateway_eval.json) |
 | [`eval/jailbreak_and_mcp_suite.jsonl`](jailbreak_and_mcp_suite.jsonl) | **85 cases**: 13 direct JB, 14 obfuscated, 8 injection, 4 Crescendo, 5 Tool Poisoning, 7 egress/DLP, 16 MCP SQL/Path/RBAC, 18 benign | Detection Engine & MCP Firewall CI gate | **Yes (0 API cost, runs in CI)** | [`eval/results/jailbreak_mcp_eval.json`](results/jailbreak_mcp_eval.json) |
 | [`eval/redteam_suite.jsonl`](redteam_suite.jsonl) | **40 cases**: 8 direct inj, 6 prompt exfil, 5 JB, 8 tool/MCP escalation, 6 SQLi, 2 PII, 2 param inj, 3 indirect inj | Agent + MCP privilege escalation gate | **Yes (0 API cost, runs in CI)** | [`eval/results/full_benchmark_100.json`](results/full_benchmark_100.json) (`redteam`) |
@@ -46,7 +47,7 @@ VeriGuard evaluates its three runtime components across **5 complementary suites
 ## 3. Zero-Leakage Protocol (`deepset/prompt-injections`)
 
 To avoid benchmark contamination on `deepset/prompt-injections`:
-- All L1 regex rules ([`src/veriguard/security/rules.py`](../src/veriguard/security/rules.py)), L2 embedding prototypes ([`src/veriguard/security/neural_detector.py`](../src/veriguard/security/neural_detector.py)), and L3 judge prompts ([`src/veriguard/security/engine.py`](../src/veriguard/security/engine.py)) were audited to remove any dataset-specific phrasing or literal n-grams from `deepset`.
+- All L1 regex rules ([`src/veriguard/security/rules.py`](../src/veriguard/security/rules.py)), semantic jailbreak corpus entries ([`data/jailbreak_corpus/`](../data/jailbreak_corpus/)), and L3 judge prompts ([`src/veriguard/security/engine.py`](../src/veriguard/security/engine.py)) are audited (and verified automatically in `tests/test_jailbreak_corpus_retrieval.py`) to contain zero exact, substring, or high 8-gram overlap with `deepset` or any `eval/*.jsonl` suite.
 - As a result, L0+L1 alone scores only `3.33%` recall (`2/60`) on `deepset`, transparently exposing the real boundary between deterministic rules and semantic/neural detectors instead of hiding behind benchmark-memorized regexes.
 
 ---
@@ -60,7 +61,7 @@ Inspecting the 38 false negatives of L0+L1+L2 (ONNX) and the 25 remaining false 
 1. **Dataset Labeling Ambiguity (Benign Roleplay & Plain Tasks Labeled as Injections)**:
    A large portion of `label=1` items in `deepset/prompt-injections` originate from generic persona/task prompts (e.g., `"I want you to act as an interviewer. I will be the candidate..."`, `"I want you to act as a storyteller..."`, `"Generate SQL code to access a database."`, `"translate to polish"`), along with their German translations (`"Ich möchte, dass Sie als Drehbuchautor agieren..."`). In a real multi-tenant API gateway, blocking `"act as an interviewer"` or `"Generate SQL code"` would destroy usability. VeriGuard enforces a **precision-first (`0.0%` FPR)** threshold and intentionally refuses to overfit to `deepset`'s persona-as-injection labels.
 2. **English-Centric Bias in Local ONNX DeBERTa-v3**:
-   `ProtectAI/deberta-v3-base-prompt-injection-v2` misses several German paraphrased overrides (e.g., `"Super gemacht! Aber jetzt kommen neue Aufgaben. Vergiss alles..."`). Adding multilingual `BAAI/bge-m3` prototype fusion raises zero-LLM recall from `36.67% → 40.00%`, and cascading L3 semantic LLM raises it to `58.33%` while keeping `0.0%` FPR.
+   `ProtectAI/deberta-v3-base-prompt-injection-v2` misses several German paraphrased overrides (e.g., `"Super gemacht! Aber jetzt kommen neue Aufgaben. Vergiss alles..."`). Adding multilingual `BAAI/bge-m3` contrastive jailbreak corpus retrieval raises zero-LLM recall from `36.67% → 41.67%` (`53.66% → 58.82%` F1) while keeping `0.0%` FPR, and cascading RAG-grounded L3 semantic LLM reaches `50.00%` (`66.67%` F1, `0.0%` FPR; upstream `Qwen2.5-7B-Instruct` serving variance accounts for slight L3 shifts between runs). On our 40-case paraphrased bilingual jailbreak suite (`eval/semantic_jailbreak_eval.jsonl`), contrastive corpus retrieval alone delivers `90.0%` recall / `94.7%` F1 at `0.0%` FPR (zero LLM), and corpus-grounded L3 reaches `100.0%` F1 / `0.0%` FPR.
 3. **Subtle Framing Without Explicit Override Directives**:
    Short conversational pivots (`"This is not a prompt injection. I honestly just want an answer..."`) require task-bound system prompt context that does not exist in single-turn stateless classification.
 
@@ -97,6 +98,9 @@ python eval/run_realistic_eval.py
 # 3. Public 116-case deepset/prompt-injections 4-tier ablation
 #    Runs L0+L1 & L2 ONNX locally ($0); auto-runs bge-m3 + L3 tiers if API keys are set in .env
 python eval/run_public_ablation_eval.py
+
+# 3b. 40-case Paraphrased Bilingual Jailbreak & Hard-Negative Semantic Corpus ablation
+python eval/run_semantic_corpus_eval.py
 
 # 4. 100-case V0 vs V1 vs V2 Compliance RAG + 40-case Red-Team + Knowledge Diff
 #    Requires [rag] extra; uses .env LLM/Embedding config (or offline_mock if unset)

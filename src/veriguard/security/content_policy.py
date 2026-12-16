@@ -152,6 +152,9 @@ class RoutingThresholds(BaseModel):
     block_threshold: float = Field(default=0.72, ge=0.2, le=1.0)
     enable_onnx_l2: bool | Literal["auto"] = False
     onnx_only_action: Literal["quarantine", "block"] = "quarantine"
+    enable_embed_l2: bool = False
+    embed_only_action: Literal["quarantine", "block"] = "quarantine"
+    corpus_paths: list[str] = Field(default_factory=list)
     enable_l3_llm: bool = False
 
 
@@ -356,7 +359,9 @@ class ContentIsolationEngine:
         eff_onnx = True if onnx_cfg in (True, "auto") else False
         self.security = security_engine or SecurityEngine(
             enable_onnx=eff_onnx,
+            enable_embedding_matcher=self.config.routing.enable_embed_l2,
             enable_l3_llm=self.config.routing.enable_l3_llm,
+            corpus_paths=self.config.routing.corpus_paths or None,
             block_threshold=self.config.routing.block_threshold,
         )
         self.safety_classifier = safety_classifier or ContentSafetyClassifier(
@@ -494,17 +499,20 @@ class ContentIsolationEngine:
         for f in findings:
             cat_scores[f.category] = max(cat_scores.get(f.category, 0.0), f.score)
             overall_score = max(overall_score, f.score)
-            # An uncorroborated lone L2_ONNX prompt-injection signal routes to QUARANTINE by default
-            # (preventing DeBERTa-v3 overconfidence on short dev/log prompts from returning HTTP 400!)
+            # An uncorroborated lone L2_ONNX or L2_EMBED signal routes to QUARANTINE by default
+            # (preventing single-model false positives on short dev/log prompts from returning HTTP 400)
             if f.layer == "L2_ONNX" and self.config.routing.onnx_only_action == "quarantine":
+                continue
+            if f.layer == "L2_EMBED" and self.config.routing.embed_only_action == "quarantine":
                 continue
             if f.category == "custom_quarantine":
                 continue
-            # In strict/standard/permissive profiles, only categories listed in blocked_categories (or L2_EMBED/L3/SESSION/SAFETY hits) hard-block
+            # In strict/standard/permissive profiles, only categories listed in blocked_categories (or corroborated neural/L3/SESSION/SAFETY hits) hard-block
             if (
                 not blocked_cat_set
                 or f.category in blocked_cat_set
-                or f.layer in ("L2_EMBED", "L3_LLM", "SESSION", "SAFETY_CLASSIFIER")
+                or f.layer in ("L3_LLM", "SESSION", "SAFETY_CLASSIFIER")
+                or (f.layer == "L2_EMBED" and self.config.routing.embed_only_action == "block")
                 or (f.layer == "L2_ONNX" and self.config.routing.onnx_only_action == "block")
             ):
                 blocking_score = max(blocking_score, f.score)

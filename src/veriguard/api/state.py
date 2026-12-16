@@ -155,7 +155,9 @@ class AppContext:
                 else enable_onnx
             )
             eff_embed = (
-                self.cfg.enable_embedding_jailbreak_matcher if enable_embed is None else enable_embed
+                (boot_rc.routing.enable_embed_l2 or self.cfg.enable_embedding_jailbreak_matcher)
+                if enable_embed is None
+                else enable_embed
             )
             eff_l3 = (
                 (boot_rc.routing.enable_l3_llm or self.cfg.enable_l2_guard)
@@ -171,6 +173,7 @@ class AppContext:
                     enable_onnx=eff_onnx,
                     enable_embedding_matcher=eff_embed,
                     enable_l3_llm=eff_l3,
+                    corpus_paths=boot_rc.routing.corpus_paths or None,
                     session_tracker=base_tracker,
                     session_db_path=self.cfg.local_db_path,
                 )

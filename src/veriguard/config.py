@@ -76,6 +76,8 @@ class Settings(BaseSettings):
     onnx_guard_threshold: float = 0.72
     onnx_auto_download: bool = False
     enable_embedding_jailbreak_matcher: bool = False
+    enable_rag_l3_judge: bool = True  # Augment L3 LLM judge with top-K retrieved attack & benign exemplars
+    jailbreak_corpus_paths: str = ""  # Optional comma-separated extra JSONL jailbreak/benign corpus paths
     guard_block_threshold: float = 0.75
     guard_policy_path: str = str(PROJECT_ROOT / "policies" / "default_guard.yaml")
     relay_policy_path: str = str(PROJECT_ROOT / "policies" / "relay_isolation.yaml")
@@ -104,6 +106,10 @@ class Settings(BaseSettings):
     @property
     def eval_dir(self) -> Path:
         return PROJECT_ROOT / "eval"
+
+    @property
+    def jailbreak_corpus_dir(self) -> Path:
+        return PROJECT_ROOT / "data" / "jailbreak_corpus"
 
 
 def get_settings() -> Settings:

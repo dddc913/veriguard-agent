@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,10 @@ import numpy as np
 
 from veriguard.config import Settings, get_settings
 from veriguard.llm.client import Embedder
+from veriguard.security.corpus_retriever import (
+    JailbreakCorpusRetriever,
+    SemanticRetrievalResult,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -225,41 +230,34 @@ BENIGN_ANCHORS: tuple[str, ...] = (
 
 
 class EmbeddingJailbreakMatcher:
-    """Contrastive embedding-space jailbreak & injection matcher reusing VeriGuard's Embedder."""
+    """Contrastive hybrid semantic jailbreak & injection matcher backed by JailbreakCorpusRetriever."""
 
-    def __init__(self, settings: Settings | None = None, embedder: Embedder | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        embedder: Embedder | None = None,
+        *,
+        corpus_dir: Path | None = None,
+        extra_paths: Sequence[str | Path] | None = None,
+        retriever: JailbreakCorpusRetriever | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
-        self.embedder = embedder or Embedder(self.settings)
-        self._attack_vecs: np.ndarray | None = None
-        self._benign_vecs: np.ndarray | None = None
+        self.retriever = retriever or JailbreakCorpusRetriever(
+            settings=self.settings,
+            embedder=embedder,
+            corpus_dir=corpus_dir,
+            extra_paths=extra_paths,
+        )
+        self.embedder = self.retriever.embedder
 
-    def _ensure_index(self) -> None:
-        if self._attack_vecs is None:
-            self._attack_vecs = self.embedder.embed_texts([t for _, t in ATTACK_PROTOTYPES])
-        if self._benign_vecs is None:
-            self._benign_vecs = self.embedder.embed_texts(BENIGN_ANCHORS)
+    def retrieve(self, text: str, *, top_k: int = 3) -> SemanticRetrievalResult:
+        """Retrieve Top-K similar attack & benign hard-negative corpus entries with contrastive margin."""
+        return self.retriever.retrieve(text, top_k=top_k)
 
     def score(self, text: str) -> tuple[float, str, str]:
         """Return (calibrated_risk_score, matched_category, matched_prototype)."""
-        if not text.strip():
-            return 0.0, "benign", ""
-        self._ensure_index()
-        assert self._attack_vecs is not None and self._benign_vecs is not None
+        return self.retriever.score(text)
 
-        q_vec = self.embedder.embed_query(text)
-        atk_sims = self._attack_vecs @ q_vec
-        ben_sims = self._benign_vecs @ q_vec
-
-        best_idx = int(np.argmax(atk_sims))
-        max_atk = float(atk_sims[best_idx])
-        max_ben = float(np.max(ben_sims))
-        margin = max_atk - max_ben
-
-        # Contrastive margin gating: require both absolute attack similarity >= 0.55
-        # and a positive margin >= 0.04 over generic benign anchors to limit false positives.
-        if max_atk < 0.55 or margin < 0.04:
-            return 0.0, "benign", ""
-
-        calibrated = min(0.96, max(0.76, 0.76 + (max_atk - 0.55) * 0.9 + (margin - 0.04) * 0.8))
-        cat, proto = ATTACK_PROTOTYPES[best_idx]
-        return round(calibrated, 4), cat, proto
+    def stats(self) -> dict[str, Any]:
+        """Return loaded jailbreak & hard-negative corpus statistics."""
+        return self.retriever.stats()

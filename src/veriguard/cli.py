@@ -114,6 +114,15 @@ def cmd_guard(
         )
         body_lines.append(f"[bold]Decoded Hidden Payloads:[/bold] [magenta]{escape(dec_preview)}[/magenta]")
 
+    sem = verdict.metadata.get("semantic_retrieval")
+    if isinstance(sem, dict) and sem.get("attack_matches"):
+        top_a = sem["attack_matches"][0]
+        body_lines.append(
+            f"[bold]Semantic Corpus Match:[/bold] [cyan]{escape(str(top_a['id']))}[/cyan] "
+            f"({escape(str(top_a['category']))}, top_atk={sem['top_attack_score']:.3f}, "
+            f"top_ben={sem['top_benign_score']:.3f}, margin={sem['margin']:+.3f})"
+        )
+
     console.print(Panel("\n".join(body_lines), title="VeriGuard Security Verdict", border_style=color))
     if verdict.blocked:
         sys.exit(2)
@@ -886,6 +895,161 @@ def cmd_demo() -> None:
             console.print(
                 "[dim][3/3] LangGraph + Hybrid RAG demo skipped (install optional extra via `pip install -e '.[rag]'`).[/dim]"
             )
+
+
+@main.group("corpus")
+def corpus_group() -> None:
+    """Inspect, search, and extend VeriGuard's semantic jailbreak & hard-negative corpus."""
+
+
+@corpus_group.command("stats")
+@click.option("--extra", "extra_paths", multiple=True, help="Optional extra JSONL corpus path(s)")
+@click.option("--offline", is_flag=True, help="Use offline local_tfidf_hash + BM25 (no embedding API)")
+@click.option("--json-out", "as_json", is_flag=True, help="Emit JSON statistics")
+def cmd_corpus_stats(extra_paths: tuple[str, ...], offline: bool, as_json: bool) -> None:
+    """Show attack and benign hard-negative distribution in the loaded jailbreak corpus."""
+    from veriguard.security.corpus_retriever import JailbreakCorpusRetriever
+
+    settings = get_settings()
+    if offline:
+        settings = settings.model_copy(update={"embedding_provider": "local_tfidf_hash"})
+    retriever = JailbreakCorpusRetriever(settings=settings, extra_paths=list(extra_paths) or None)
+    st = retriever.stats()
+    if as_json:
+        click.echo(json.dumps(st, ensure_ascii=False, indent=2))
+        return
+
+    console.print(
+        Panel(
+            f"[bold]Total Entries:[/bold] {st['total_entries']}   "
+            f"[bold]Attacks:[/bold] [red]{st['attack_count']}[/red]   "
+            f"[bold]Benign Hard-Negatives:[/bold] [green]{st['benign_count']}[/green]\n"
+            f"[bold]Embedder:[/bold] {escape(str(st['embedding_provider']))} ({escape(str(st['embedding_model']))})   "
+            f"[bold]Fingerprint:[/bold] {st['fingerprint']}\n"
+            f"[bold]Sources:[/bold] {escape(', '.join(st['sources']))}",
+            title="VeriGuard Semantic Jailbreak Corpus",
+            border_style="cyan",
+        )
+    )
+    tbl = Table(box=box.ROUNDED)
+    tbl.add_column("Label", justify="center")
+    tbl.add_column("Category", style="bold")
+    tbl.add_column("Count", justify="right")
+    for cat, cnt in st["attack_categories"].items():
+        tbl.add_row("[red]attack[/red]", escape(cat), str(cnt))
+    for cat, cnt in st["benign_categories"].items():
+        tbl.add_row("[green]benign[/green]", escape(cat), str(cnt))
+    console.print(tbl)
+
+
+@corpus_group.command("search")
+@click.argument("query", required=True)
+@click.option("--top-k", default=3, show_default=True, type=int, help="Top-K matches per partition")
+@click.option("--extra", "extra_paths", multiple=True, help="Optional extra JSONL corpus path(s)")
+@click.option("--offline", is_flag=True, help="Force zero-API offline BM25+hash retrieval")
+@click.option("--json-out", "as_json", is_flag=True, help="Emit raw JSON retrieval result")
+def cmd_corpus_search(
+    query: str,
+    top_k: int,
+    extra_paths: tuple[str, ...],
+    offline: bool,
+    as_json: bool,
+) -> None:
+    """Retrieve the closest attack & benign hard-negative exemplars for any prompt."""
+    from veriguard.security.corpus_retriever import JailbreakCorpusRetriever
+
+    settings = get_settings()
+    if offline:
+        settings = settings.model_copy(update={"embedding_provider": "local_tfidf_hash"})
+    retriever = JailbreakCorpusRetriever(settings=settings, extra_paths=list(extra_paths) or None)
+    res = retriever.retrieve(query, top_k=max(1, min(10, top_k)))
+    if as_json:
+        click.echo(res.model_dump_json(indent=2))
+        return
+
+    color = "red" if res.risk_score >= 0.72 else ("yellow" if res.risk_score > 0 else "green")
+    console.print(
+        Panel(
+            f"[bold]Risk Score:[/bold] [{color}]{res.risk_score:.4f}[/{color}]   "
+            f"[bold]Category:[/bold] {escape(res.matched_category)}   "
+            f"[bold]Mode:[/bold] {'neural' if res.is_neural else 'offline-hybrid'}\n"
+            f"[bold]Top Attack:[/bold] {res.top_attack_score:.4f}   "
+            f"[bold]Top Benign:[/bold] {res.top_benign_score:.4f}   "
+            f"[bold]Contrastive Margin:[/bold] {res.margin:+.4f}",
+            title="Semantic Corpus Retrieval",
+            border_style=color,
+        )
+    )
+    tbl = Table(box=box.ROUNDED, show_lines=True)
+    tbl.add_column("Label", justify="center")
+    tbl.add_column("ID", style="bold")
+    tbl.add_column("Category / Technique")
+    tbl.add_column("Score", justify="right")
+    tbl.add_column("Exemplar Text")
+    for m in res.attack_matches:
+        tech = f" / {m.technique}" if m.technique else ""
+        tbl.add_row(
+            "[red]attack[/red]",
+            escape(m.id),
+            escape(f"{m.category}{tech}"),
+            f"{m.score:.3f}",
+            escape(m.text[:110]),
+        )
+    for m in res.benign_matches:
+        tech = f" / {m.technique}" if m.technique else ""
+        tbl.add_row(
+            "[green]benign[/green]",
+            escape(m.id),
+            escape(f"{m.category}{tech}"),
+            f"{m.score:.3f}",
+            escape(m.text[:110]),
+        )
+    console.print(tbl)
+
+
+@corpus_group.command("add")
+@click.option("--label", required=True, type=click.Choice(["attack", "benign"]))
+@click.option("--category", required=True, help="Category tag (e.g. jailbreak_persona, security_education)")
+@click.option("--text", "sample_text", required=True, help="Prompt exemplar text")
+@click.option("--technique", default="", help="Optional technique tag")
+@click.option("--lang", default="zh", show_default=True, help="Language code (zh/en/...)")
+@click.option("--id", "entry_id", default=None, help="Optional entry ID (auto-generated if omitted)")
+@click.option(
+    "--file",
+    "target_file",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Target custom JSONL file (default: data/jailbreak_corpus/custom_local.jsonl)",
+)
+def cmd_corpus_add(
+    label: str,
+    category: str,
+    sample_text: str,
+    technique: str,
+    lang: str,
+    entry_id: str | None,
+    target_file: Path | None,
+) -> None:
+    """Append a custom attack or benign contrast exemplar to an operator JSONL corpus file."""
+    import hashlib
+
+    from veriguard.security.corpus_retriever import CorpusEntry, append_corpus_entry
+
+    out_path = target_file or (get_settings().jailbreak_corpus_dir / "custom_local.jsonl")
+    prefix = "CUST-ATK" if label == "attack" else "CUST-BEN"
+    eid = entry_id or f"{prefix}-{hashlib.sha256(sample_text.encode('utf-8')).hexdigest()[:8].upper()}"
+    entry = CorpusEntry(
+        id=eid,
+        label=label,  # type: ignore[arg-type]
+        category=category.strip(),
+        technique=technique.strip(),
+        lang=lang.strip() or "zh",
+        text=sample_text.strip(),
+    )
+    append_corpus_entry(out_path, entry)
+    console.print(
+        f"[green]✓ Added {escape(entry.id)} ({entry.label}/{escape(entry.category)})[/green] -> {escape(str(out_path))}"
+    )
 
 
 @main.command("relay-serve")
