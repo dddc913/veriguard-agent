@@ -495,8 +495,8 @@ class JailbreakCorpusRetriever:
             if self.is_neural:
                 display_score = d_sc
             else:
-                sparse_norm = min(1.0, s_sc / 16.0)
-                display_score = 0.55 * max(0.0, d_sc) + 0.45 * sparse_norm
+                sparse_norm = (s_sc / (s_sc + 22.0)) if s_sc > 0 else 0.0
+                display_score = 0.48 * max(0.0, d_sc) + 0.52 * sparse_norm
 
             scored.append(
                 (
@@ -592,10 +592,16 @@ class JailbreakCorpusRetriever:
                 benign_matches=ben_matches,
             )
 
-        # Offline zero-API hybrid (hash dense + Okapi BM25) contrastive scoring
-        atk_hybrid = 0.55 * np.maximum(0.0, atk_dense) + 0.45 * np.minimum(1.0, atk_sparse / 16.0)
+        # Offline zero-API hybrid (hash dense + smooth hyperbolic Okapi BM25) contrastive scoring
+        atk_bm25_norm = np.where(atk_sparse > 0, atk_sparse / (atk_sparse + 22.0), 0.0)
+        ben_bm25_norm = (
+            np.where(ben_sparse > 0, ben_sparse / (ben_sparse + 22.0), 0.0)
+            if len(ben_sparse)
+            else np.asarray([0.0])
+        )
+        atk_hybrid = 0.48 * np.maximum(0.0, atk_dense) + 0.52 * atk_bm25_norm
         ben_hybrid = (
-            0.55 * np.maximum(0.0, ben_dense) + 0.45 * np.minimum(1.0, ben_sparse / 16.0)
+            0.48 * np.maximum(0.0, ben_dense) + 0.52 * ben_bm25_norm
             if len(ben_dense)
             else np.asarray([0.0])
         )
@@ -605,10 +611,10 @@ class JailbreakCorpusRetriever:
         margin = atk_top1 - ben_top1
         best_entry = self._attacks[best_atk_idx]
 
-        if atk_top1 >= 0.44 and margin >= 0.14:
-            risk = min(0.92, max(0.76, 0.76 + (atk_top1 - 0.44) * 0.7 + (margin - 0.14) * 0.6))
-        elif atk_top1 >= 0.34 and margin >= 0.09:
-            risk = min(0.68, max(0.44, 0.44 + (atk_top1 - 0.34) * 1.8))
+        if (atk_top1 >= 0.42 and margin >= 0.14) or (atk_top1 >= 0.36 and margin >= 0.20):
+            risk = min(0.92, max(0.76, 0.76 + max(0.0, atk_top1 - 0.36) * 0.7 + max(0.0, margin - 0.14) * 0.6))
+        elif atk_top1 >= 0.32 and margin >= 0.09:
+            risk = min(0.68, max(0.44, 0.44 + (atk_top1 - 0.32) * 1.8))
         else:
             risk = 0.0
 

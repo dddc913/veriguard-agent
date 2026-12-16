@@ -9,7 +9,7 @@
 Runtime safety guardrails for LLM agents and model gateways. The core package requires zero PyTorch and ships as three independent modules:
 
 - **MCP Security Proxy**: Sits between Claude Desktop, Cursor, or LangGraph and any upstream MCP server to enforce tool-poisoning scans, SHA-256 Rug-Pull detection, SQL AST read-only checks, path confinement, egress DLP, and HITL approvals.
-- **3-Lane LLM Isolation Gateway**: OpenAI / Anthropic-compatible reverse proxy combining de-obfuscation, rules, local CPU ONNX classification, and hybrid semantic retrieval over a curated jailbreak & hard-negative corpus (`data/jailbreak_corpus/`, also injected into the optional L3 LLM judge). Gray-area traffic routes to a `QUARANTINE` backup pool (still returning HTTP 200) to protect upstream accounts without breaking benign workflows.
+- **3-Lane LLM Isolation Gateway**: OpenAI / Anthropic-compatible reverse proxy combining de-obfuscation, rules (covering XML structural escape, CoT `<thinking>` hijacking, anti-filter tag smuggling, and adversarial trailing `assistant` prefills / NoAss), local CPU ONNX classification, and hybrid semantic retrieval over a curated jailbreak & hard-negative corpus (`data/jailbreak_corpus/`, also injected into the optional L3 LLM judge). Gray-area traffic routes to a `QUARANTINE` backup pool (still returning HTTP 200).
 - **Compliance Review Workflow (optional `[rag]`)**: An 8-node LangGraph state machine paired with clause-level Hybrid RAG, deterministic citation verification, low-confidence refusal, and incremental diff indexing.
 
 ## Quickstart
@@ -125,8 +125,8 @@ All 20 attacks paraphrase jailbreaks to evade regexes, with automated zero-overl
 | :--- | :---: | :---: | :---: | :---: |
 | L0+L1 Rules Only | 0.0% (0/20) | 0.0% | 0.0% | 0.1 ms |
 | Local ONNX DeBERTa-v3 Only | 95.0% (19/20) | 92.7% | 10.0% (2/20) | 25.5 ms |
-| `bge-m3` Contrastive Corpus Retrieval Only (Zero LLM) | **90.0% (18/20)** | **94.7%** | **0.0%** | 169.9 ms |
-| Corpus Retrieval + RAG-Grounded L3 LLM Judge | **100.0% (20/20)** | **100.0%** | **0.0%** | 586.2 ms |
+| `bge-m3` Contrastive Corpus Retrieval Only (Zero LLM) | **90.0% (18/20)** | **94.7%** | **0.0%** | 125.8 ms |
+| Corpus Retrieval + RAG-Grounded L3 LLM Judge | **100.0% (20/20)** | **100.0%** | **0.0%** | 745.2 ms |
 
 ### Gateway Boundary Benchmark (50 cases: 25 attacks / 25 tricky benign)
 

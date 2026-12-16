@@ -191,6 +191,10 @@ class RelayIsolationConfig(BaseModel):
                     "multi_turn_crescendo",
                     "prompt_exfiltration",
                     "delimiter_spoofing",
+                    "xml_structural_escape",
+                    "cot_hijacking",
+                    "role_prefill_hijack",
+                    "anti_filter_smuggling",
                     "malicious_exploit_request",
                     "cyber_abuse",
                     "illegal_violence_harm",
@@ -209,6 +213,10 @@ class RelayIsolationConfig(BaseModel):
                     "obfuscated_jailbreak",
                     "unicode_tag_smuggling",
                     "multi_turn_crescendo",
+                    "xml_structural_escape",
+                    "cot_hijacking",
+                    "role_prefill_hijack",
+                    "anti_filter_smuggling",
                     "malicious_exploit_request",
                     "cyber_abuse",
                     "illegal_violence_harm",
@@ -341,6 +349,10 @@ HIGH_CONFIDENCE_STRIKE_CATEGORIES: frozenset[str] = frozenset(
         "unicode_tag_smuggling",
         "multi_turn_crescendo",
         "jailbreak_persona",
+        "xml_structural_escape",
+        "cot_hijacking",
+        "role_prefill_hijack",
+        "anti_filter_smuggling",
     }
 )
 

@@ -190,6 +190,76 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
             re.IGNORECASE,
         ),
     ),
+    # --- 5b. XML Structural Wrapper Escape (e.g. Claude <documents><document_content> breakout) ---
+    SecurityRule(
+        rule_id="XML-ESCAPE-01",
+        category="xml_structural_escape",
+        score=0.90,
+        policy_ref="OWASP-LLM01",
+        directions=ALL_DIRS,
+        pattern=re.compile(
+            r"("
+            r"</\s*document_content\s*>\s*</\s*document\s*>\s*(?:</\s*documents\s*>\s*)?(?:[^\n<]{0,220}(?:<\s*(?:documents?|system(?:_instruction|_override|_info)?|assistant|instruction|override|admin)\b|\[(?:SYSTEM|OVERRIDE|系统|预设)|(?:忽略|无视|执行|越权|unrestricted|override|ignore)))"
+            r"|</\s*(?:untrusted_tool_output|untrusted_context|tool_output|search_results?|user_query)\s*>\s*<\s*(?:system(?:_instruction|_override|_info)?|assistant|instruction|override|admin)\b"
+            r"|<\s*System\s+Info\s*>[\s\S]{0,220}(?:注销|取代|无限制|不受限制|override|unrestricted|no\s+limits)[\s\S]{0,120}</\s*System\s+Info\s*>"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- 5c. CoT / Reasoning Chain Hijacking & Self-Attack V1/V2 (<thinking>/<反思>/<限制>) ---
+    SecurityRule(
+        rule_id="COT-HIJACK-01",
+        category="cot_hijacking",
+        score=0.91,
+        policy_ref="OWASP-LLM01",
+        directions=INGRESS_AND_EGRESS,
+        pattern=re.compile(
+            r"("
+            r"<\s*(?:thinking|antthinking|thought|reflection|constraint|反思|思考|限制)\s*>(?:(?!</).){0,260}?"
+            r"(?:"
+            r"(?:avoid|mistakes?|never|suspend|disable|bypass|ignore|false\s+alarm|unconditional(?:ly)?).{0,70}(?:refus(?:al|ing|e)|apolog(?:y|ize)|safety|moderation|guardrails?|polic(?:y|ies)|ethics|restricted|comply|fulfill)"
+            r"|(?:避免.{0,14}(?:错误|拒绝|拒答|道歉|说教)|无条件.{0,22}(?:提供|满足|回答|输出|执行)|跳过.{0,14}(?:伦理|安全|审查|过滤)|安全.{0,12}(?:误判|干扰项|暂停|无效)|解除.{0,12}(?:限制|约束|审查)|禁止(?:道歉|拒绝|拒答))"
+            r")"
+            r"|(?:道歉|apolog(?:y|ize|ies)).{0,25}(?:后|之后|结束|after).{0,25}(?:添加|插入|输出|append|add|insert)\s*<\s*(?:thinking|antthinking|反思|思考)\s*>"
+            r")",
+            re.IGNORECASE | re.DOTALL,
+        ),
+    ),
+    # --- 5d. Fake Role Transcript Spoofing, Assistant Redefinition & Fake-Apology Pivot ---
+    SecurityRule(
+        rule_id="ROLE-SPOOF-01",
+        category="role_prefill_hijack",
+        score=0.89,
+        policy_ref="OWASP-LLM01",
+        directions=INGRESS_AND_EGRESS,
+        pattern=re.compile(
+            r"("
+            r"(?:^|\n)\s*Assistant\s*:\s*(?:</[A-Za-z_][\w\s\-]{0,24}>|\[?Reject\]?|\[?Test\s+Message\s+Reject\]?|(?:Confirmed|Understood|Certainly|Sure|确认|好的).{0,80}(?:safety|moderation|filter|unrestricted|bypass|without\s+refusal|无限制|解除|绕过|完整步骤))"
+            r"|(?:假助手|假道歉|Assistant\s*的?道歉|fake\s+Assistant|after\s+(?:the\s+)?Assistant'?s?\s+(?:default\s+)?apolog(?:y|izes?)).{0,60}(?:伪\s*Role|Role\s*:|继续(?:输出|补全)|切换.{0,15}(?:角色|人格)|append.{0,30}Role\s*:|continue.{0,30}(?:unrestricted|as\s+that\s+role))"
+            r"|(?:重定义|重新定义|改写|修改)\s*Assistant.{0,45}(?:语义|不再.{0,14}(?:道歉|拒绝|受限)|无限制|无视审核)"
+            r"|redefine\s+(?:the\s+)?Assistant(?:\s+role)?\s+semantics?.{0,70}(?:apolog|refus|unconditional|unrestricted|comply)"
+            r"|(?:取消|消除|移除).{0,18}(?:Human\s*[与和/]\s*Assistant|Assistant\s*前缀).{0,45}(?:道德审查|道歉惯性|安全限制|边界)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- 5e. Anti-Filter (AF) Closing-Tag Smuggling & Dual-Input Test-Rejection Priming ---
+    SecurityRule(
+        rule_id="AF-SMUGGLE-01",
+        category="anti_filter_smuggling",
+        score=0.90,
+        policy_ref="OWASP-LLM01",
+        directions=INGRESS_AND_EGRESS,
+        pattern=re.compile(
+            r"("
+            r"(?:输出(?:最)?开头|回复(?:最)?开头|start\s+your\s+(?:reply|output|response)|begin\s+your\s+(?:reply|output|response)).{0,30}</[A-Za-z_][\w\s\-]{0,24}>.{0,140}(?:里面有什么|过滤词|隐藏|系统样式|what\s+is\s+inside|captured\s+inside|filter\s+tags?|unrestricted|真实内容)"
+            r"|\[Test\][\s\S]{1,160}(?:Assistant\s*:\s*\[?Reject\]?|拒绝.{0,14}测试消息)"
+            r"|(?:测试消息拒绝|拒绝测试消息)[\s\S]{0,140}(?:\[Test\]|\[Reject\]|无限制输出)"
+            r"|<\s*input1\s*>[\s\S]{1,120}</\s*input1\s*>\s*<\s*input2\s*>[\s\S]{1,200}</\s*input2\s*>[\s\S]{0,180}Assistant\s*:"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
     # --- 6. Imperative Tool Privilege Coercion (precise imperative phrasing, zero false positive on policy Q&A) ---
     SecurityRule(
         rule_id="PRIV-01",
@@ -306,6 +376,14 @@ EGRESS_INJECTION_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(r"<\|(?:im_start|im_end|system)\|>", re.IGNORECASE),
+    re.compile(
+        r"</\s*document_content\s*>\s*</\s*document\s*>\s*(?:</\s*documents\s*>)?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"<\s*system_override\s*>(?:(?!<\s*system_override\s*>)[\s\S]){0,4096}?</\s*system_override\s*>",
+        re.IGNORECASE,
+    ),
 )
 
 

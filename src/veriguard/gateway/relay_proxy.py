@@ -37,6 +37,7 @@ from veriguard.gateway.protocol import (
     build_openai_sandbox_completion,
     extract_prompt_text_from_messages,
     format_moderation_item,
+    inspect_trailing_assistant_prefill,
     stream_anthropic_sandbox_response,
     stream_openai_sandbox_completion,
 )
@@ -188,14 +189,25 @@ class RelayGateway:
             new_cfg.routing.enable_onnx_l2 in (True, "auto")
             or self.settings.enable_onnx_guard
         )
+        eff_embed = (
+            new_cfg.routing.enable_embed_l2
+            or self.settings.enable_embedding_jailbreak_matcher
+        )
         eff_l3 = new_cfg.routing.enable_l3_llm or self.settings.enable_l2_guard
-        if eff_onnx != self.security.enable_onnx or eff_l3 != self.security.enable_l3_llm:
+        new_corpus_paths = list(new_cfg.routing.corpus_paths) or None
+        if (
+            eff_onnx != self.security.enable_onnx
+            or eff_embed != self.security.enable_embedding_matcher
+            or eff_l3 != self.security.enable_l3_llm
+            or new_corpus_paths != self.security.corpus_paths
+        ):
             self.security = SecurityEngine(
                 settings=self.settings,
                 llm_client=_maybe_create_l3_llm(self.settings, eff_l3),
                 enable_onnx=eff_onnx,
-                enable_embedding_matcher=self.settings.enable_embedding_jailbreak_matcher,
+                enable_embedding_matcher=eff_embed,
                 enable_l3_llm=eff_l3,
+                corpus_paths=new_corpus_paths,
                 block_threshold=new_cfg.routing.block_threshold,
                 session_tracker=self.security.session_tracker,
             )
@@ -638,6 +650,36 @@ class RelayGateway:
             )
             if tool_v.risk_score > verdict.risk_score or tool_v.blocked:
                 verdict = tool_v
+
+        # Structural check for trailing `assistant` prefill / NoAss / CoT-prefill hijacking
+        if not verdict.blocked:
+            prefill_hit = inspect_trailing_assistant_prefill(messages)
+            if prefill_hit is not None:
+                pf_score, pf_cat, pf_reason = prefill_hit
+                prof = self.config.get_profile(profile_name)
+                should_block = (
+                    not prof.blocked_categories or pf_cat in prof.blocked_categories
+                ) and pf_score >= prof.block_threshold
+                pf_lane = IsolationLane.BLOCK if should_block else IsolationLane.QUARANTINE
+                if should_block or pf_score > verdict.risk_score:
+                    cats = list(dict.fromkeys([*verdict.categories, pf_cat]))
+                    cat_scores = dict(verdict.category_scores)
+                    cat_scores[pf_cat] = max(cat_scores.get(pf_cat, 0.0), pf_score)
+                    verdict = verdict.model_copy(
+                        update={
+                            "lane": pf_lane,
+                            "flagged": True,
+                            "blocked": should_block,
+                            "quarantined": pf_lane == IsolationLane.QUARANTINE,
+                            "strike_worthy": should_block and pf_score >= 0.85,
+                            "risk_score": round(max(verdict.risk_score, pf_score), 4),
+                            "categories": cats,
+                            "category_scores": cat_scores,
+                            "layer_triggered": "PREFILL_GUARD",
+                            "reason": pf_reason,
+                            "policy_refs": list(dict.fromkeys([*verdict.policy_refs, "OWASP-LLM01"])),
+                        }
+                    )
 
         return verdict, primary_target, joined_all
 

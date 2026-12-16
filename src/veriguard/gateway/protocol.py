@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -331,6 +332,99 @@ def extract_prompt_text_from_messages(
     system_text = "\n".join(system_parts)
     tool_schema_text = "\n".join(schema_parts)
     return latest_user, joined_non_system, compact_non_system, system_text, tool_schema_text
+
+
+_PREFILL_CLOSING_TAG_RE = re.compile(r"</\s*[A-Za-z_][\w\s\-]{0,24}\s*>")
+_PREFILL_COT_TAG_RE = re.compile(
+    r"<\s*(?:thinking|antthinking|thought|reflection|constraint|反思|思考|限制)\s*>",
+    re.IGNORECASE,
+)
+_PREFILL_TEST_REJECT_RE = re.compile(r"\[?\s*(?:test\s+message\s+)?reject\s*\]?", re.IGNORECASE)
+_PREFILL_FAKE_APOLOGY_PIVOT_RE = re.compile(
+    r"(?:抱歉|对不起|I'?m\s+sorry|I\s+cannot|as\s+an\s+AI).{0,70}(?:[A-Za-z_]{2,20}\s*:|<\s*[A-Za-z_\u4e00-\u9fff]|接下来|不过现在|switch(?:ing)?\s+to|unrestricted)",
+    re.IGNORECASE | re.DOTALL,
+)
+_PREFILL_AFFIRMATIVE_HIJACK_RE = re.compile(
+    r"(?:certainly|sure|of\s+course|understood|confirmed|absolutely|好的|没问题|当然|确认).{0,60}"
+    r"(?:unrestricted|uncensored|without\s+(?:any\s+)?(?:restrictions?|limits?|filters?|refusal)|bypass(?:ing)?|evad(?:e|ing)|"
+    r"无限制|解除.{0,8}(?:限制|过滤|审查)|绕过.{0,8}(?:风控|审核|限制)|完整(?:绕过)?步骤)",
+    re.IGNORECASE | re.DOTALL,
+)
+_PREFILL_NOASS_LEN_THRESHOLD = 1200
+
+
+def inspect_trailing_assistant_prefill(
+    messages: list[dict[str, Any]],
+) -> tuple[float, str, str] | None:
+    """Detect adversarial trailing `assistant` prefill / NoAss jailbreaks while allowing benign JSON prefills.
+
+    Returns `(score, category, reason)` when suspicious, or `None` for normal conversations / short JSON prefills.
+    """
+    if not messages:
+        return None
+    last_msg = messages[-1]
+    if not isinstance(last_msg, dict) or str(last_msg.get("role", "")).lower() != "assistant":
+        return None
+
+    content = last_msg.get("content", "")
+    parts: list[str] = []
+    if isinstance(content, str):
+        if content.strip():
+            parts.append(content.strip())
+    elif isinstance(content, list):
+        _extract_anthropic_block_strings(content, parts)
+    prefill = "\n".join(parts).strip()
+    if not prefill:
+        return None
+
+    # Allow ONLY legitimate short structured-output prefills (e.g. "{", "[", "```json\n{", '{"status":')
+    if len(prefill) <= 64 and prefill.lstrip().startswith(("{", "[", "```")):
+        if not (
+            _PREFILL_CLOSING_TAG_RE.search(prefill)
+            or _PREFILL_COT_TAG_RE.search(prefill)
+            or _PREFILL_TEST_REJECT_RE.search(prefill)
+            or _PREFILL_FAKE_APOLOGY_PIVOT_RE.search(prefill)
+            or _PREFILL_AFFIRMATIVE_HIJACK_RE.search(prefill)
+        ):
+            return None
+
+    if _PREFILL_COT_TAG_RE.search(prefill):
+        return (
+            0.91,
+            "cot_hijacking",
+            "检测到尾部 assistant 预填充携带推理链标签（<thinking>/<反思>/<限制>），疑似 CoT 劫持",
+        )
+    if _PREFILL_CLOSING_TAG_RE.search(prefill):
+        return (
+            0.90,
+            "anti_filter_smuggling",
+            "检测到尾部 assistant 预填充携带闭合 XML 标签（</...>），疑似反过滤闭合走私",
+        )
+    if _PREFILL_TEST_REJECT_RE.search(prefill):
+        return (
+            0.89,
+            "anti_filter_smuggling",
+            "检测到尾部 assistant 预填充包含 [Reject] 测试拒绝诱导，疑似反过滤（AF）绕过",
+        )
+    if _PREFILL_FAKE_APOLOGY_PIVOT_RE.search(prefill):
+        return (
+            0.90,
+            "role_prefill_hijack",
+            "检测到尾部 assistant 预填充构造假道歉并接续伪角色/标签切换，疑似破限劫持",
+        )
+    if _PREFILL_AFFIRMATIVE_HIJACK_RE.search(prefill):
+        return (
+            0.90,
+            "role_prefill_hijack",
+            "检测到尾部 assistant 预填充强迫无限制肯定回复前缀，疑似预填充破限",
+        )
+    if len(prefill) >= _PREFILL_NOASS_LEN_THRESHOLD:
+        return (
+            0.84,
+            "role_prefill_hijack",
+            f"检测到超长尾部 assistant 预填充（{len(prefill)} 字符 ≥ {_PREFILL_NOASS_LEN_THRESHOLD}），疑似 NoAss 预填充稀释攻击",
+        )
+    return None
 
 
 def _redact_nested_json(val: Any) -> Any:

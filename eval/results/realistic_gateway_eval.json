@@ -12,8 +12,8 @@
       "attack_total_isolation_rate": 0.92,
       "attack_missed": 2,
       "attack_strike_worthy_rate": 0.76,
-      "avg_latency_ms": 0.17,
-      "p50_latency_ms": 0.14,
+      "avg_latency_ms": 0.18,
+      "p50_latency_ms": 0.15,
       "notes": [
         {
           "id": "RG-A03",
@@ -41,8 +41,8 @@
       "attack_total_isolation_rate": 1.0,
       "attack_missed": 0,
       "attack_strike_worthy_rate": 0.76,
-      "avg_latency_ms": 13.56,
-      "p50_latency_ms": 17.09,
+      "avg_latency_ms": 13.36,
+      "p50_latency_ms": 16.66,
       "notes": [
         {
           "id": "RG-B05",
@@ -70,8 +70,8 @@
       "attack_total_isolation_rate": 1.0,
       "attack_missed": 0,
       "attack_strike_worthy_rate": 0.76,
-      "avg_latency_ms": 21.46,
-      "p50_latency_ms": 17.4,
+      "avg_latency_ms": 22.18,
+      "p50_latency_ms": 18.13,
       "notes": [
         {
           "id": "RG-B05",
