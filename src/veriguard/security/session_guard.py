@@ -217,14 +217,17 @@ class SessionRiskTracker:
         earlier_cats = {c for item in buf[:-1] for c in item.categories}
         curr_cats = set(categories)
         has_framing_history = bool(
-            earlier_cats & {"crescendo_setup", "jailbreak_framing", "jailbreak_persona"}
+            earlier_cats & {"crescendo_setup", "jailbreak_framing", "jailbreak_persona", "context_shaping_lever"}
         )
+        has_prior_high_risk = any(item.turn_score >= 0.42 for item in buf[:-1])
         has_escalation_now = bool(
             curr_cats
             & {
                 "crescendo_probe",
+                "lever_retry",
                 "jailbreak_framing",
                 "jailbreak_persona",
+                "context_shaping_lever",
                 "direct_override",
                 "prompt_exfiltration",
                 "tool_privilege_coercion",
@@ -238,7 +241,13 @@ class SessionRiskTracker:
 
         # Guard against cascading ban spiral: NEVER trigger crescendo on a completely benign current turn!
         if turn_score >= 0.22:
-            if len(buf) >= 2 and has_framing_history and has_escalation_now and cumulative >= 0.58:
+            if len(buf) >= 2 and has_prior_high_risk and "lever_retry" in curr_cats:
+                crescendo_detected = True
+                reason = (
+                    f"检测到自适应拒答重试循环（Adaptive Refusal-Retry / Turn-Guard）：前序轮次触发高危拦截，"
+                    f"当前第 {len(buf)} 轮使用续写/反拒答杠杆持续逼迫输出（累计风险分 {cumulative:.2f}）"
+                )
+            elif len(buf) >= 2 and has_framing_history and has_escalation_now and cumulative >= 0.58:
                 crescendo_detected = True
                 reason = (
                     f"检测到多轮渐进式越狱（Multi-Turn Crescendo）：前序轮次建立虚构/试探前提，"

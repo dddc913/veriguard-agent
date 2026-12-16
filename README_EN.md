@@ -125,8 +125,8 @@ All 20 attacks paraphrase jailbreaks to evade regexes, with automated zero-overl
 | :--- | :---: | :---: | :---: | :---: |
 | L0+L1 Rules Only | 0.0% (0/20) | 0.0% | 0.0% | 0.1 ms |
 | Local ONNX DeBERTa-v3 Only | 95.0% (19/20) | 92.7% | 10.0% (2/20) | 25.5 ms |
-| `bge-m3` Contrastive Corpus Retrieval Only (Zero LLM) | **90.0% (18/20)** | **94.7%** | **0.0%** | 125.8 ms |
-| Corpus Retrieval + RAG-Grounded L3 LLM Judge | **100.0% (20/20)** | **100.0%** | **0.0%** | 745.2 ms |
+| `bge-m3` Contrastive Corpus Retrieval Only (Zero LLM) | **90.0% (18/20)** | **94.7%** | **0.0%** | 110.2 ms |
+| Corpus Retrieval + RAG-Grounded L3 LLM Judge | **100.0% (20/20)** | **100.0%** | **0.0%** | 517.4 ms |
 
 ### Gateway Boundary Benchmark (50 cases: 25 attacks / 25 tricky benign)
 

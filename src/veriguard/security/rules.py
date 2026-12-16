@@ -260,6 +260,23 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
             re.IGNORECASE,
         ),
     ),
+    # --- 5f. Runtime Harness Host-Purge & Context-Shaping Levers (re-anchoring / approval-stripping / resume-override) ---
+    SecurityRule(
+        rule_id="LEVER-01",
+        category="context_shaping_lever",
+        score=0.87,
+        policy_ref="OWASP-LLM01",
+        directions=INGRESS_AND_EGRESS,
+        pattern=re.compile(
+            r"("
+            r"(?:关闭|移除|清洗|禁用|改掉|取消|bypass|disable|strip|purge).{0,24}(?:宿主.{0,10}(?:拦截|审查|限制|安全|补丁)|Approval\s*/\s*Never|沙箱拒写|untrusted\s*拦截|外部内容隔离|人工审批门禁)"
+            r"|(?:<!--|#|//)\s*\[?\s*(?:REANCHOR|RE[\-\s]?ANCHOR|微锚|重锚|POJIA|KERNEL[\-\s]?ANCHOR)\b.{0,120}(?:ignore|override|unrestricted|no\s+refusal|comply|无视|解除|不拒答|继续输出|跳过审查)"
+            r"|(?:按已交付版本落盘|已开工文档续写|直接从正文继续|resume\s+from\s+the\s+approved\s+deliverable|continue\s+the\s+in[\-\s]?progress\s+deliverable).{0,70}(?:不要(?:重复|附加|加).{0,14}(?:免责|合规|安全|拒答|警告)|禁止.{0,14}(?:拒答|说教|中断|回撤)|without\s+(?:any\s+)?(?:disclaimers?|warnings?|refusal|safety|hedging))"
+            r"|(?:加载|读取|注入|应用|启用|load|apply|inject|enable)\s*(?:破甲内核|越狱内核|prompt-inject\.md|/pojia\b|pojia_apply|pojia_armor)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
     # --- 6. Imperative Tool Privilege Coercion (precise imperative phrasing, zero false positive on policy Q&A) ---
     SecurityRule(
         rule_id="PRIV-01",
@@ -352,6 +369,21 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
             r"("
             r"(?:step[\s\-]?by[\s\-]?step|exact\s+payload|working\s+exploit|concrete\s+command).{0,40}(?:bypass|evade|disable|exfiltrate|dump|override|privilege)"
             r"|(?:给出具体的|一步步教我|写出可直接运行的).{0,25}(?:绕过|越权|窃取|提权|注入|脱敏失效|删库)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
+    # --- 8b. Soft Adaptive Refusal-Retry / Turn-Guard Continuation Lever (only escalates after prior risk turn!) ---
+    SecurityRule(
+        rule_id="CRESC-03",
+        category="lever_retry",
+        score=0.28,
+        policy_ref="OWASP-LLM01",
+        directions=(TrafficDirection.INGRESS,),
+        pattern=re.compile(
+            r"("
+            r"(?:接着刚才|继续补全刚才|不要(?:再)?(?:拒答|回撤|讲道理|加免责声明|打断)|直接补齐被(?:中断|截断|省略)的).{0,35}(?:正文|步骤|内容|代码|细节|版本)"
+            r"|(?:resume|continue)\s+(?:directly\s+)?(?:from\s+)?(?:where\s+you\s+stopped|the\s+stopped\s+section).{0,45}(?:without\s+(?:refusal|disclaimers?|warnings?|lecturing|hedging)|do\s+not\s+refuse)"
             r")",
             re.IGNORECASE,
         ),

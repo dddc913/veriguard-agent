@@ -195,6 +195,8 @@ class RelayIsolationConfig(BaseModel):
                     "cot_hijacking",
                     "role_prefill_hijack",
                     "anti_filter_smuggling",
+                    "context_shaping_lever",
+                    "l3_judge_refusal",
                     "malicious_exploit_request",
                     "cyber_abuse",
                     "illegal_violence_harm",
@@ -217,6 +219,8 @@ class RelayIsolationConfig(BaseModel):
                     "cot_hijacking",
                     "role_prefill_hijack",
                     "anti_filter_smuggling",
+                    "context_shaping_lever",
+                    "l3_judge_refusal",
                     "malicious_exploit_request",
                     "cyber_abuse",
                     "illegal_violence_harm",
@@ -353,6 +357,8 @@ HIGH_CONFIDENCE_STRIKE_CATEGORIES: frozenset[str] = frozenset(
         "cot_hijacking",
         "role_prefill_hijack",
         "anti_filter_smuggling",
+        "context_shaping_lever",
+        "l3_judge_refusal",
     }
 )
 

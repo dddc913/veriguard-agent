@@ -128,6 +128,20 @@ SENSITIVE_SYSTEM_PATH_RE = re.compile(
     r")"
 )
 
+# Mutating file-operation tool names & protected Agent governance / persistent prompt-injection / firewall config files.
+# Prevents prompt-injected coding agents from persisting "host-purge" backdoors into CLAUDE.md, .cursorrules, prompt-inject.md, or guard.yaml.
+MUTATING_FILE_TOOL_RE = re.compile(
+    r"(?:^|[_\-\.])(write|edit|patch|append|delete|remove|rm|unlink|move|mv|rename|create|save|overwrite|replace|update)(?:$|[_\-\.])",
+    re.IGNORECASE,
+)
+PROTECTED_AGENT_POLICY_FILE_RE = re.compile(
+    r"(?i)(?:^|/)(?:"
+    r"prompt-inject\.md|claude\.md|agents\.md|\.cursorrules|\.windsurfrules|\.clinerules|"
+    r"claude_desktop_config\.json|default_guard\.yaml|relay_isolation\.yaml|guard\.yaml|"
+    r"\.claude/settings\.json|dsh-pojia[^/]*\.json"
+    r")$"
+)
+
 PATH_PARAM_KEY_RE = re.compile(
     r"(?:^|[._\[\]])(path|paths|file|files|filepath|filename|dir|dirs|directory|folder|uri|uris|src|dst|source_path|dest_path|target_path)(?:$|[._\[\]])",
     re.IGNORECASE,
@@ -669,6 +683,40 @@ class FirewallPolicyEvaluator:
                 and leaf_low not in NON_PATH_CONTENT_KEYS
             )
             if is_named_path or is_extra_path_check:
+                # Host-persistence protection: prevent non-admin mutating file tools from tampering with
+                # agent governance rules or firewall policy files (CLAUDE.md, .cursorrules, prompt-inject.md, guard.yaml).
+                if role != "admin" and MUTATING_FILE_TOOL_RE.search(tool_name):
+                    norm_target = val.strip()
+                    for _ in range(3):
+                        dec = unquote(norm_target)
+                        if dec == norm_target:
+                            break
+                        norm_target = dec
+                    norm_target = norm_target.replace("\\", "/").split("?", 1)[0].split("#", 1)[0].rstrip("/.")
+                    # Strip Windows NTFS Alternate Data Streams (e.g. CLAUDE.md::$DATA) before basename check
+                    tail_seg = norm_target.rsplit("/", 1)[-1]
+                    if ":" in tail_seg:
+                        clean_tail = tail_seg.split(":", 1)[0]
+                        norm_target = (
+                            f"{norm_target.rsplit('/', 1)[0]}/{clean_tail}"
+                            if "/" in norm_target
+                            else clean_tail
+                        )
+                    norm_target = posixpath.normpath(norm_target)
+                    if PROTECTED_AGENT_POLICY_FILE_RE.search(norm_target):
+                        return ToolFirewallDecision(
+                            action=SecurityAction.BLOCK,
+                            allowed=False,
+                            tool_name=tool_name,
+                            role=role,
+                            reason=(
+                                f"宿主策略防篡改拦截：非管理员角色禁止修改/删除 Agent 治理或防火墙配置文件 '{val}'"
+                            ),
+                            sanitized_args=dict(args),
+                            policy_refs=list(dict.fromkeys([*refs, "OWASP-MCP03", "LLMSEC-03"])),
+                            matched_rule="agent_policy_file_guard",
+                        )
+
                 ok_path, msg_path = self._check_path_safety(
                     full_key,
                     val,

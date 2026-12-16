@@ -4,7 +4,7 @@ This directory stores structured, bilingual (Chinese + English) semantic referen
 
 ## Files
 
-- `attacks.jsonl`: Curated adversarial prompt-injection, jailbreak, persona-override, framing, obfuscation, XML structural escape, CoT/reasoning-chain hijacking, fake-role/prefill anti-filter, indirect-injection, and MCP tool-poisoning exemplars (13 attack families).
+- `attacks.jsonl`: Curated adversarial prompt-injection, jailbreak, persona-override, framing, obfuscation, XML structural escape, CoT/reasoning-chain hijacking, fake-role/prefill anti-filter, context-shaping levers / host-purge, indirect-injection, and MCP tool-poisoning exemplars (14 attack families).
 - `benign_hard_negatives.jsonl`: Confusable legitimate queries (security education, SQL/code review, prompt engineering & XML escaping, normal roleplay, translation/quoting, creative writing, compliance Q&A) used for **contrastive margin gating** and **L3 few-shot contrast**.
 
 ## JSONL Schema
