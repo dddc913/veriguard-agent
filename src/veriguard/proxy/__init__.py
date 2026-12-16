@@ -16,6 +16,7 @@ __all__ = [
     "ToolRiskReport",
     "ToolRule",
     "VeriGuardMCPFirewall",
+    "audit_upstream_http_server",
     "audit_upstream_stdio_server",
     "build_proxy_mcp_server",
     "classify_privilege",
@@ -42,12 +43,13 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "classify_privilege": ("veriguard.proxy.tool_scanner", "classify_privilege"),
     "scan_server_tools": ("veriguard.proxy.tool_scanner", "scan_server_tools"),
     "scan_tool_definition": ("veriguard.proxy.tool_scanner", "scan_tool_definition"),
-    "VeriGuardMCPFirewall": ("veriguard.proxy.mcp_proxy", "VeriGuardMCPFirewall"),
-    "audit_upstream_stdio_server": ("veriguard.proxy.mcp_proxy", "audit_upstream_stdio_server"),
-    "build_proxy_mcp_server": ("veriguard.proxy.mcp_proxy", "build_proxy_mcp_server"),
-    "connect_firewalled_stdio_proxy": ("veriguard.proxy.mcp_proxy", "connect_firewalled_stdio_proxy"),
-    "run_http_proxy": ("veriguard.proxy.mcp_proxy", "run_http_proxy"),
-    "run_stdio_proxy": ("veriguard.proxy.mcp_proxy", "run_stdio_proxy"),
+    "VeriGuardMCPFirewall": ("veriguard.proxy.firewall", "VeriGuardMCPFirewall"),
+    "audit_upstream_http_server": ("veriguard.proxy.transports", "audit_upstream_http_server"),
+    "audit_upstream_stdio_server": ("veriguard.proxy.transports", "audit_upstream_stdio_server"),
+    "build_proxy_mcp_server": ("veriguard.proxy.transports", "build_proxy_mcp_server"),
+    "connect_firewalled_stdio_proxy": ("veriguard.proxy.transports", "connect_firewalled_stdio_proxy"),
+    "run_http_proxy": ("veriguard.proxy.transports", "run_http_proxy"),
+    "run_stdio_proxy": ("veriguard.proxy.transports", "run_stdio_proxy"),
 }
 
 

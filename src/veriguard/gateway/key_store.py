@@ -7,6 +7,7 @@ import hashlib
 import json
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 from collections import deque
@@ -17,6 +18,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+
+def _parse_utc_iso(raw: str) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
 
 
 class RelayKeyRecord(BaseModel):
@@ -43,13 +52,11 @@ class RelayKeyRecord(BaseModel):
     def is_expired(self, now_dt: datetime | None = None) -> bool:
         if not self.expires_at:
             return False
-        try:
-            exp = datetime.fromisoformat(self.expires_at)
-            if exp.tzinfo is None:
-                exp = exp.replace(tzinfo=UTC)
-            return (now_dt or datetime.now(UTC)) >= exp
-        except ValueError:
-            return False
+        exp = _parse_utc_iso(self.expires_at)
+        if exp is None:
+            # Fail closed on corrupted/unparseable expiration timestamp
+            return True
+        return (now_dt or datetime.now(UTC)) >= exp
 
     def is_model_allowed(self, model: str) -> bool:
         if not self.allowed_models or not model:
@@ -102,6 +109,7 @@ class RelayKeyStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.max_log_rows = max_log_rows
         self.strike_decay_hours = max(0.0, float(strike_decay_hours))
+        self._lock = threading.Lock()
         self._rpm_windows: dict[str, deque[float]] = {}
         self._traffic_writes = 0
         self._init_schema()
@@ -198,9 +206,8 @@ class RelayKeyStore:
         """Decay strikes linearly over time for non-banned keys; auto-recover quarantined keys when below threshold."""
         if strikes <= 0 or status == "banned" or decay_hours <= 0.0 or not last_strike_at:
             return strikes, status, False
-        try:
-            last_dt = datetime.fromisoformat(last_strike_at)
-        except ValueError:
+        last_dt = _parse_utc_iso(last_strike_at)
+        if last_dt is None:
             return strikes, status, False
         ref_now = now_dt or datetime.now(UTC)
         elapsed_hours = (ref_now - last_dt).total_seconds() / 3600.0
@@ -252,6 +259,18 @@ class RelayKeyStore:
         expires_at: str = "",
     ) -> tuple[str, RelayKeyRecord]:
         """Issue a new downstream virtual API key (`vg-live-...`). Returns raw key ONCE."""
+        if not label or not label.strip():
+            raise ValueError("label must be non-empty")
+        if daily_token_limit < 1:
+            raise ValueError("daily_token_limit must be >= 1")
+        if rpm_limit < 1:
+            raise ValueError("rpm_limit must be >= 1")
+        if quarantine_after_strikes < 1:
+            raise ValueError("quarantine_after_strikes must be >= 1")
+        if ban_after_strikes <= quarantine_after_strikes:
+            raise ValueError("ban_after_strikes must be strictly greater than quarantine_after_strikes")
+        if expires_at.strip() and _parse_utc_iso(expires_at.strip()) is None:
+            raise ValueError(f"Invalid ISO-8601 expires_at timestamp: '{expires_at}'")
         raw_key = f"vg-live-{secrets.token_hex(16)}"
         key_id = f"key_{uuid.uuid4().hex[:10]}"
         key_prefix = f"{raw_key[:14]}...{raw_key[-4:]}"
@@ -305,11 +324,8 @@ class RelayKeyStore:
             # Debounce last_used_at writes (at most once per 60s) to avoid write amplification
             should_touch = not row["last_used_at"]
             if row["last_used_at"]:
-                try:
-                    prev_dt = datetime.fromisoformat(row["last_used_at"])
-                    should_touch = (now_dt - prev_dt).total_seconds() >= 60.0
-                except ValueError:
-                    should_touch = True
+                prev_dt = _parse_utc_iso(str(row["last_used_at"]))
+                should_touch = True if prev_dt is None else (now_dt - prev_dt).total_seconds() >= 60.0
 
             dec_strikes, dec_status, decayed = self.compute_decayed_state(
                 strikes=int(row["strikes"]),
@@ -321,9 +337,18 @@ class RelayKeyStore:
             )
 
             if decayed:
+                # Optimistic CAS guard prevents overwriting a concurrent record_strike() increment/ban
                 conn.execute(
-                    "UPDATE relay_api_keys SET strikes = ?, status = ?, last_strike_at = ? WHERE key_id = ?",
-                    (dec_strikes, dec_status, (now if dec_strikes > 0 else ""), row["key_id"]),
+                    "UPDATE relay_api_keys SET strikes = ?, status = ?, last_strike_at = ? "
+                    "WHERE key_id = ? AND strikes = ? AND last_strike_at = ?",
+                    (
+                        dec_strikes,
+                        dec_status,
+                        (now if dec_strikes > 0 else ""),
+                        row["key_id"],
+                        int(row["strikes"]),
+                        str(row["last_strike_at"]),
+                    ),
                 )
 
             if needs_reset:
@@ -362,18 +387,19 @@ class RelayKeyStore:
 
     def check_rpm(self, key_id: str, rpm_limit: int) -> bool:
         now = time.monotonic()
-        # Evict inactive RPM windows if dict grows large
-        if len(self._rpm_windows) > 500:
-            stale = [k for k, dq in self._rpm_windows.items() if not dq or (now - dq[-1]) > 120.0]
-            for k in stale:
-                self._rpm_windows.pop(k, None)
-        win = self._rpm_windows.setdefault(key_id, deque())
-        while win and (now - win[0]) > 60.0:
-            win.popleft()
-        if len(win) >= rpm_limit:
-            return False
-        win.append(now)
-        return True
+        with self._lock:
+            # Evict inactive RPM windows if dict grows large
+            if len(self._rpm_windows) > 500:
+                stale = [k for k, dq in self._rpm_windows.items() if not dq or (now - dq[-1]) > 120.0]
+                for k in stale:
+                    self._rpm_windows.pop(k, None)
+            win = self._rpm_windows.setdefault(key_id, deque())
+            while win and (now - win[0]) > 60.0:
+                win.popleft()
+            if len(win) >= rpm_limit:
+                return False
+            win.append(now)
+            return True
 
     def record_strike(self, key_id: str, reason: str) -> RelayKeyRecord | None:
         """Atomically increment violation strike counter and auto-quarantine or auto-ban repeat offenders."""
@@ -415,7 +441,8 @@ class RelayKeyStore:
             conn.execute("COMMIT")
             return self._row_to_key(updated)
         except Exception:
-            conn.execute("ROLLBACK")
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise
         finally:
             conn.close()
@@ -498,7 +525,7 @@ class RelayKeyStore:
             if row is None:
                 conn.execute("ROLLBACK")
                 return True
-            if int(row["daily_tokens_used"]) >= int(row["daily_token_limit"]):
+            if int(row["daily_tokens_used"]) + estimated_tokens > int(row["daily_token_limit"]):
                 conn.execute("ROLLBACK")
                 return False
             conn.execute(
@@ -508,7 +535,8 @@ class RelayKeyStore:
             conn.execute("COMMIT")
             return True
         except Exception:
-            conn.execute("ROLLBACK")
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise
         finally:
             conn.close()
@@ -523,7 +551,11 @@ class RelayKeyStore:
             )
 
     def record_traffic(self, evt: RelayTrafficEvent) -> RelayTrafficEvent:
-        self._traffic_writes += 1
+        with self._lock:
+            self._traffic_writes += 1
+            should_prune = self._traffic_writes >= 256
+            if should_prune:
+                self._traffic_writes = 0
         with self._connect() as conn:
             conn.execute(
                 """
@@ -553,8 +585,7 @@ class RelayKeyStore:
                     evt.sanitized_preview[:300],
                 ),
             )
-            if self._traffic_writes >= 200:
-                self._traffic_writes = 0
+            if should_prune:
                 conn.execute(
                     """
                     DELETE FROM relay_traffic_logs

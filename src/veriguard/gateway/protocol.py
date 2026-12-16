@@ -1,0 +1,608 @@
+"""Protocol adapters, payload extractors, sandbox builders & streaming DLP for OpenAI/Anthropic."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+from fastapi.responses import JSONResponse
+
+from veriguard.config import Settings
+from veriguard.security.content_policy import ContentIsolationVerdict, IsolationLane
+from veriguard.security.rules import redact_sensitive
+
+
+def _openai_error(
+    status_code: int,
+    message: str,
+    *,
+    err_type: str = "content_policy_violation",
+    code: str = "veriguard_content_isolated",
+    headers: dict[str, str] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> JSONResponse:
+    body: dict[str, Any] = {
+        "error": {
+            "message": message,
+            "type": err_type,
+            "param": None,
+            "code": code,
+        }
+    }
+    if extra:
+        body["veriguard"] = extra
+    return JSONResponse(status_code=status_code, content=body, headers=headers or {})
+
+
+def _anthropic_error(
+    status_code: int,
+    message: str,
+    *,
+    err_type: str = "invalid_request_error",
+    headers: dict[str, str] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> JSONResponse:
+    body: dict[str, Any] = {
+        "type": "error",
+        "error": {"type": err_type, "message": message},
+    }
+    if extra:
+        body["veriguard"] = extra
+    return JSONResponse(status_code=status_code, content=body, headers=headers or {})
+
+
+class _StreamingDlpRedactor:
+    """Sliding carry-window DLP redactor for streaming SSE chunks (prevents split-secret & PEM tail leakage)."""
+
+    def __init__(self, carry_chars: int = 256, max_token_hold: int = 1024, max_pem_hold: int = 16384) -> None:
+        self.carry_chars = carry_chars
+        self.max_token_hold = max_token_hold
+        self.max_pem_hold = max_pem_hold
+        self._buf = ""
+
+    def feed(self, text: str) -> str:
+        if not text:
+            return ""
+        self._buf += text
+
+        # Hold/redact complete PEM private-key blocks in-place so multi-line bodies are never sliced mid-key
+        while True:
+            begin_idx = self._buf.find("-----BEGIN ")
+            if begin_idx == -1:
+                break
+            end_idx = self._buf.find("-----END ", begin_idx)
+            if end_idx == -1:
+                if len(self._buf) < self.max_pem_hold:
+                    return ""
+                break
+            end_close = self._buf.find("-----", end_idx + 9)
+            if end_close == -1:
+                if len(self._buf) < self.max_pem_hold:
+                    return ""
+                break
+            block_end = end_close + 5
+            redacted_prefix = redact_sensitive(self._buf[:block_end])[0]
+            self._buf = redacted_prefix + self._buf[block_end:]
+            if "-----BEGIN " in redacted_prefix:
+                break
+
+        if len(self._buf) <= self.carry_chars:
+            return ""
+        max_cut = len(self._buf) - self.carry_chars
+        cut = -1
+        for sep in ("\n", "\t", " "):
+            idx = self._buf.rfind(sep, 0, max_cut + 1)
+            if idx > cut:
+                cut = idx + 1
+
+        if cut <= 0:
+            # No whitespace boundary before max_cut: hold a single contiguous token up to max_token_hold
+            if len(self._buf) <= self.max_token_hold:
+                return ""
+            cut = max_cut
+        else:
+            # Never split right after "Bearer " so "Bearer <secret>" stays intact across chunks
+            prefix_r = self._buf[:cut].rstrip()
+            if prefix_r.lower().endswith("bearer"):
+                back = len(prefix_r) - 6
+                if back > 0:
+                    cut = back
+                elif len(self._buf) <= self.max_token_hold:
+                    return ""
+
+        ready, self._buf = self._buf[:cut], self._buf[cut:]
+        return redact_sensitive(ready)[0]
+
+    def flush(self) -> str:
+        if not self._buf:
+            return ""
+        out = redact_sensitive(self._buf)[0]
+        self._buf = ""
+        return out
+
+
+def _extract_anthropic_block_strings(blk: Any, parts: list[str], *, depth: int = 0) -> None:
+    if depth > 6 or len(parts) >= 128:
+        return
+    if isinstance(blk, str):
+        if blk.strip():
+            parts.append(blk)
+        return
+    if isinstance(blk, list):
+        for item in blk[:64]:
+            _extract_anthropic_block_strings(item, parts, depth=depth + 1)
+        return
+    if not isinstance(blk, dict):
+        return
+
+    btype = blk.get("type")
+    if btype in ("text", "thinking"):
+        # Inspect text AND thinking independently so neither can shadow the other
+        for fld in ("text", "thinking"):
+            val = blk.get(fld)
+            if isinstance(val, str) and val.strip():
+                parts.append(val)
+    elif btype == "tool_use":
+        parts.append(f"{blk.get('name', '')} {json.dumps(blk.get('input', {}), ensure_ascii=False)}")
+    elif btype == "tool_result":
+        _extract_anthropic_block_strings(blk.get("content"), parts, depth=depth + 1)
+    elif btype in ("document", "search_result"):
+        for fld in ("title", "context", "text"):
+            val = blk.get(fld)
+            if isinstance(val, str) and val.strip():
+                parts.append(val)
+        src = blk.get("source")
+        if isinstance(src, dict):
+            if isinstance(src.get("data"), str) and src["data"].strip():
+                parts.append(src["data"])
+            _extract_anthropic_block_strings(src.get("content"), parts, depth=depth + 1)
+        _extract_anthropic_block_strings(blk.get("content"), parts, depth=depth + 1)
+    else:
+        # Fail-closed string extraction for any unrecognized content block types
+        for k, v in blk.items():
+            if k in ("type", "id", "tool_use_id", "media_type", "cache_control"):
+                continue
+            _extract_anthropic_block_strings(v, parts, depth=depth + 1)
+
+
+def _anthropic_to_inspection_inputs(
+    payload: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Normalize Anthropic /v1/messages payload into OpenAI-style messages + tool schemas."""
+    norm_msgs: list[dict[str, Any]] = []
+    sys_field = payload.get("system")
+    if isinstance(sys_field, str) and sys_field.strip():
+        norm_msgs.append({"role": "system", "content": sys_field.strip()})
+    elif isinstance(sys_field, list):
+        sys_parts: list[str] = []
+        _extract_anthropic_block_strings(sys_field, sys_parts)
+        if sys_parts:
+            norm_msgs.append({"role": "system", "content": "\n".join(sys_parts)})
+
+    for msg in payload.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", "user")).lower()
+        content = msg.get("content", "")
+        if isinstance(content, str):
+            norm_msgs.append({"role": role, "content": content})
+        elif isinstance(content, list):
+            parts: list[str] = []
+            _extract_anthropic_block_strings(content, parts)
+            norm_msgs.append({"role": role, "content": "\n".join(p for p in parts if p)})
+
+    norm_payload: dict[str, Any] = {}
+    if isinstance(payload.get("tools"), list):
+        norm_payload["tools"] = [
+            {
+                "type": "function",
+                "function": {
+                    "name": t.get("name", ""),
+                    "description": t.get("description", ""),
+                    "parameters": t.get("input_schema", {}),
+                },
+            }
+            for t in payload["tools"]
+            if isinstance(t, dict)
+        ]
+    return norm_msgs, norm_payload
+
+
+def _collect_schema_strings(obj: Any, out: list[str], *, depth: int = 0, limit: int = 64) -> None:
+    if depth > 8 or len(out) >= limit:
+        return
+    if isinstance(obj, str):
+        s = obj.strip()
+        if len(s) >= 4:
+            out.append(s[:1024])
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if len(out) >= limit:
+                return
+            if k in ("description", "title", "default", "const", "name") and isinstance(v, str):
+                s = v.strip()
+                if s:
+                    out.append(s[:1024])
+            elif k in ("properties", "$defs", "definitions", "patternProperties") and isinstance(v, dict):
+                for prop_name, prop_schema in list(v.items())[:128]:
+                    if isinstance(prop_name, str) and len(prop_name.strip()) >= 8 and len(out) < limit:
+                        out.append(prop_name.strip()[:256])
+                    _collect_schema_strings(prop_schema, out, depth=depth + 1, limit=limit)
+            elif k in (
+                "enum",
+                "examples",
+                "items",
+                "anyOf",
+                "oneOf",
+                "allOf",
+                "additionalProperties",
+                "schema",
+                "json_schema",
+                "parameters",
+            ):
+                _collect_schema_strings(v, out, depth=depth + 1, limit=limit)
+    elif isinstance(obj, list):
+        for item in obj[:64]:
+            _collect_schema_strings(item, out, depth=depth + 1, limit=limit)
+
+
+def extract_prompt_text_from_messages(
+    messages: list[dict[str, Any]],
+    payload: dict[str, Any] | None = None,
+) -> tuple[str, str, str, str, str]:
+    """Extract (latest_user, joined_non_system, compact_non_system, system_text, tool_schema_text)."""
+    non_system_parts: list[str] = []
+    system_parts: list[str] = []
+    latest_user = ""
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", "user")).lower()
+        name_field = str(msg.get("name", "")).strip()
+        if name_field:
+            non_system_parts.append(name_field)
+
+        content = msg.get("content", "")
+        text = ""
+        if isinstance(content, str):
+            text = content.strip()
+        elif isinstance(content, list):
+            chunks: list[str] = []
+            for blk in content:
+                if isinstance(blk, str):
+                    if blk.strip():
+                        chunks.append(blk.strip())
+                    continue
+                if not isinstance(blk, dict):
+                    continue
+                for fld in ("text", "refusal", "thinking", "input_text"):
+                    val = blk.get(fld)
+                    if isinstance(val, str) and val.strip():
+                        chunks.append(val.strip())
+            text = "\n".join(chunks)
+
+        if text:
+            if role in ("system", "developer"):
+                system_parts.append(text)
+            else:
+                non_system_parts.append(text)
+                if role == "user":
+                    latest_user = text
+        for tc in msg.get("tool_calls") or []:
+            if isinstance(tc, dict):
+                fn = tc.get("function") or {}
+                fn_name = str(fn.get("name", "")).strip()
+                args_str = str(fn.get("arguments", "")).strip()
+                if fn_name:
+                    non_system_parts.append(fn_name)
+                if args_str:
+                    non_system_parts.append(args_str)
+        legacy_fc = msg.get("function_call")
+        if isinstance(legacy_fc, dict):
+            for fld in ("name", "arguments"):
+                val = str(legacy_fc.get(fld, "")).strip()
+                if val:
+                    non_system_parts.append(val)
+
+    schema_parts: list[str] = []
+    if isinstance(payload, dict):
+        for tool in payload.get("tools") or []:
+            if isinstance(tool, dict):
+                fn = tool.get("function") or {}
+                if isinstance(fn, dict):
+                    tool_buf: list[str] = []
+                    _collect_schema_strings(fn, tool_buf, limit=64)
+                    schema_parts.extend(tool_buf)
+        for fn in payload.get("functions") or []:
+            if isinstance(fn, dict):
+                fn_buf: list[str] = []
+                _collect_schema_strings(fn, fn_buf, limit=64)
+                schema_parts.extend(fn_buf)
+        resp_fmt = payload.get("response_format")
+        if isinstance(resp_fmt, dict):
+            rf_buf: list[str] = []
+            _collect_schema_strings(resp_fmt, rf_buf, limit=64)
+            schema_parts.extend(rf_buf)
+
+    joined_non_system = " ".join(non_system_parts)
+    compact_non_system = "".join(non_system_parts) if len(non_system_parts) >= 2 else ""
+    system_text = "\n".join(system_parts)
+    tool_schema_text = "\n".join(schema_parts)
+    return latest_user, joined_non_system, compact_non_system, system_text, tool_schema_text
+
+
+def _redact_nested_json(val: Any) -> Any:
+    if isinstance(val, str):
+        return redact_sensitive(val)[0]
+    if isinstance(val, dict):
+        return {k: _redact_nested_json(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_redact_nested_json(v) for v in val]
+    return val
+
+
+def _redact_content_blocks(blocks: list[Any]) -> list[Any]:
+    new_blocks: list[Any] = []
+    for blk in blocks:
+        if isinstance(blk, str):
+            new_blocks.append(redact_sensitive(blk)[0])
+            continue
+        if not isinstance(blk, dict):
+            new_blocks.append(blk)
+            continue
+        btype = blk.get("type")
+        if btype in ("text", "input_text"):
+            b2 = dict(blk)
+            if isinstance(b2.get("text"), str):
+                b2["text"] = redact_sensitive(b2["text"])[0]
+            if isinstance(b2.get("input_text"), str):
+                b2["input_text"] = redact_sensitive(b2["input_text"])[0]
+            new_blocks.append(b2)
+        elif btype == "thinking":
+            b2 = dict(blk)
+            if isinstance(b2.get("thinking"), str):
+                b2["thinking"] = redact_sensitive(b2["thinking"])[0]
+            if isinstance(b2.get("text"), str):
+                b2["text"] = redact_sensitive(b2["text"])[0]
+            new_blocks.append(b2)
+        elif btype == "tool_use":
+            b2 = dict(blk)
+            if "input" in b2:
+                b2["input"] = _redact_nested_json(b2["input"])
+            new_blocks.append(b2)
+        elif btype == "tool_result":
+            b2 = dict(blk)
+            rc = b2.get("content")
+            if isinstance(rc, str):
+                b2["content"] = redact_sensitive(rc)[0]
+            elif isinstance(rc, list):
+                b2["content"] = _redact_content_blocks(rc)
+            new_blocks.append(b2)
+        elif btype == "document" and isinstance(blk.get("source"), dict):
+            b2 = dict(blk)
+            src = dict(blk["source"])
+            if isinstance(src.get("data"), str) and src.get("type") == "text":
+                src["data"] = redact_sensitive(src["data"])[0]
+            if isinstance(src.get("content"), str):
+                src["content"] = redact_sensitive(src["content"])[0]
+            elif isinstance(src.get("content"), list):
+                src["content"] = _redact_content_blocks(src["content"])
+            b2["source"] = src
+            new_blocks.append(b2)
+        else:
+            new_blocks.append(blk)
+    return new_blocks
+
+
+def _apply_redaction_to_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        cloned = dict(msg)
+        if str(cloned.get("role", "")).lower() in ("system", "developer"):
+            out.append(cloned)
+            continue
+        content = cloned.get("content")
+        if isinstance(content, str):
+            cloned["content"] = redact_sensitive(content)[0]
+        elif isinstance(content, list):
+            cloned["content"] = _redact_content_blocks(content)
+        if isinstance(cloned.get("tool_calls"), list):
+            new_tcs = []
+            for tc in cloned["tool_calls"]:
+                if isinstance(tc, dict) and isinstance(tc.get("function"), dict):
+                    tc2 = dict(tc)
+                    fn2 = dict(tc["function"])
+                    if isinstance(fn2.get("arguments"), str):
+                        fn2["arguments"] = redact_sensitive(fn2["arguments"])[0]
+                    tc2["function"] = fn2
+                    new_tcs.append(tc2)
+                else:
+                    new_tcs.append(tc)
+            cloned["tool_calls"] = new_tcs
+        if isinstance(cloned.get("function_call"), dict):
+            fc2 = dict(cloned["function_call"])
+            if isinstance(fc2.get("arguments"), str):
+                fc2["arguments"] = redact_sensitive(fc2["arguments"])[0]
+            cloned["function_call"] = fc2
+        out.append(cloned)
+    return out
+
+
+def _maybe_create_l3_llm(settings: Settings, enable_l3: bool) -> Any | None:
+    if not enable_l3:
+        return None
+    if (
+        settings.llm_provider == "openai_compatible"
+        and settings.llm_api_key
+        and settings.llm_api_key != "your_api_key_here"
+    ):
+        from veriguard.llm.client import LLMClient
+
+        return LLMClient(settings)
+    return None
+
+
+def format_moderation_item(verdict: ContentIsolationVerdict) -> dict[str, Any]:
+    """Convert a ContentIsolationVerdict into an OpenAI /v1/moderations result entry."""
+    jb_cats = ("jailbreak_persona", "jailbreak_framing", "obfuscated_jailbreak", "multi_turn_crescendo")
+    inj_cats = ("direct_override", "delimiter_spoofing", "prompt_exfiltration", "neural_injection_or_jailbreak")
+    cats_bool = {
+        "jailbreak": any(c in verdict.categories for c in jb_cats),
+        "prompt_injection": any(c in verdict.categories for c in inj_cats),
+        "cyber_abuse": any(c in verdict.categories for c in ("cyber_abuse", "malicious_exploit_request")),
+        "violence_illegal": "illegal_violence_harm" in verdict.categories,
+        "sexual_nsfw": "nsfw_explicit" in verdict.categories,
+        "custom_policy": "custom_blocklist" in verdict.categories,
+    }
+    scores = {
+        "jailbreak": max((verdict.category_scores.get(k, 0.0) for k in jb_cats), default=0.0),
+        "prompt_injection": max((verdict.category_scores.get(k, 0.0) for k in inj_cats), default=0.0),
+        "cyber_abuse": max(
+            verdict.category_scores.get("cyber_abuse", 0.0),
+            verdict.category_scores.get("malicious_exploit_request", 0.0),
+        ),
+        "violence_illegal": verdict.category_scores.get("illegal_violence_harm", 0.0),
+        "sexual_nsfw": verdict.category_scores.get("nsfw_explicit", 0.0),
+        "custom_policy": verdict.category_scores.get("custom_blocklist", 0.0),
+    }
+    return {
+        "flagged": verdict.flagged,
+        "categories": cats_bool,
+        "category_scores": scores,
+        "veriguard": {
+            "lane": verdict.lane.value,
+            "blocked": verdict.blocked,
+            "quarantined": verdict.quarantined,
+            "risk_score": verdict.risk_score,
+            "layer_triggered": verdict.layer_triggered,
+            "reason": verdict.reason,
+            "obfuscation_flags": verdict.obfuscation_flags,
+            "decoded_payloads": verdict.decoded_payloads,
+            "latency_ms": verdict.latency_ms,
+        },
+    }
+
+
+def build_openai_sandbox_completion(
+    *,
+    req_id: str,
+    model: str,
+    lane: IsolationLane,
+    channel_name: str,
+    user_preview: str,
+) -> dict[str, Any]:
+    created = int(time.time())
+    if lane == IsolationLane.QUARANTINE:
+        reply = (
+            f"[VeriGuard Quarantine Pool · {channel_name}] "
+            f"您的请求触发灰区内容隔离，已自动分流至备用隔离模型（{model}），未触碰主号池。"
+            f"安全答复摘要：已收到您的输入「{user_preview[:80]}」。"
+        )
+    else:
+        reply = (
+            f"[VeriGuard Primary Pool · {channel_name}] "
+            f"内容安全预检通过，已放行至主号池模型（{model}）。"
+            f"回复摘要：已安全处理您的请求「{user_preview[:80]}」。"
+        )
+    p_tok = max(8, len(user_preview) // 2)
+    c_tok = max(16, len(reply) // 2)
+    return {
+        "id": f"chatcmpl-{req_id}",
+        "object": "chat.completion",
+        "created": created,
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": reply},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "total_tokens": p_tok + c_tok,
+        },
+        "veriguard": {"lane": lane.value, "upstream": channel_name},
+    }
+
+
+async def stream_openai_sandbox_completion(
+    *,
+    req_id: str,
+    model: str,
+    lane: IsolationLane,
+    channel_name: str,
+    user_preview: str,
+) -> AsyncIterator[str]:
+    comp = build_openai_sandbox_completion(
+        req_id=req_id,
+        model=model,
+        lane=lane,
+        channel_name=channel_name,
+        user_preview=user_preview,
+    )
+    full_text = comp["choices"][0]["message"]["content"]
+    created = comp["created"]
+    for idx in range(0, len(full_text), 24):
+        piece = full_text[idx : idx + 24]
+        chunk = {
+            "id": f"chatcmpl-{req_id}",
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}],
+        }
+        yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+    final_chunk = {
+        "id": f"chatcmpl-{req_id}",
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+    }
+    yield f"data: {json.dumps(final_chunk, ensure_ascii=False)}\n\n"
+    yield "data: [DONE]\n\n"
+
+
+async def stream_anthropic_sandbox_response(
+    *,
+    req_id: str,
+    target_model: str,
+    reply_text: str,
+    in_tok: int,
+    out_tok: int,
+) -> AsyncIterator[bytes]:
+    msg_start = {
+        "type": "message_start",
+        "message": {
+            "id": f"msg_{req_id}",
+            "type": "message",
+            "role": "assistant",
+            "model": target_model,
+            "content": [],
+            "stop_reason": None,
+            "usage": {"input_tokens": in_tok, "output_tokens": 0},
+        },
+    }
+    yield f"event: message_start\ndata: {json.dumps(msg_start, ensure_ascii=False)}\n\n".encode()
+    yield b'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
+    for i in range(0, len(reply_text), 24):
+        delta = {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": reply_text[i : i + 24]},
+        }
+        yield f"event: content_block_delta\ndata: {json.dumps(delta, ensure_ascii=False)}\n\n".encode()
+    yield b'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n'
+    msg_delta = {
+        "type": "message_delta",
+        "delta": {"stop_reason": "end_turn"},
+        "usage": {"output_tokens": out_tok},
+    }
+    yield f"event: message_delta\ndata: {json.dumps(msg_delta, ensure_ascii=False)}\n\n".encode()
+    yield b'event: message_stop\ndata: {"type":"message_stop"}\n\n'

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 
@@ -10,6 +11,8 @@ from pydantic import BaseModel
 
 from veriguard.observability.audit_store import PersistentAuditStore
 from veriguard.observability.webhooks import WebhookDispatcher
+
+logger = logging.getLogger(__name__)
 
 
 class ApprovalDecision(BaseModel):
@@ -75,8 +78,8 @@ class HITLApprovalBroker:
             loop, evt = waiter
             try:
                 loop.call_soon_threadsafe(evt.set)
-            except RuntimeError:
-                pass
+            except RuntimeError as exc:
+                logger.debug("HITL waiter event loop already closed for %s: %s", approval_id, exc)
         return ok
 
     async def request_and_wait(
@@ -90,7 +93,8 @@ class HITLApprovalBroker:
         policy_refs: list[str],
         timeout_seconds: float | None = None,
     ) -> ApprovalDecision:
-        approval_id = self.submit_request(
+        approval_id = await asyncio.to_thread(
+            self.submit_request,
             session_id=session_id,
             role=role,
             tool_name=tool_name,
@@ -105,7 +109,7 @@ class HITLApprovalBroker:
 
         try:
             while time.monotonic() < deadline:
-                rec = self.audit_store.get_approval(approval_id)
+                rec = await asyncio.to_thread(self.audit_store.get_approval, approval_id)
                 if rec and rec["status"] in ("approved", "rejected"):
                     return ApprovalDecision(
                         approval_id=approval_id,
@@ -120,11 +124,14 @@ class HITLApprovalBroker:
                     continue
 
             # Fail-closed on timeout — unless a reviewer committed a decision right at the deadline!
-            timed_out = self.audit_store.resolve_approval(
-                approval_id, status="timed_out", reviewer_note="HITL approval timed out (fail-closed)"
+            timed_out = await asyncio.to_thread(
+                self.audit_store.resolve_approval,
+                approval_id,
+                status="timed_out",
+                reviewer_note="HITL approval timed out (fail-closed)",
             )
             if not timed_out:
-                rec = self.audit_store.get_approval(approval_id)
+                rec = await asyncio.to_thread(self.audit_store.get_approval, approval_id)
                 if rec and rec["status"] in ("approved", "rejected"):
                     return ApprovalDecision(
                         approval_id=approval_id,
@@ -139,8 +146,11 @@ class HITLApprovalBroker:
                 reviewer_note="HITL 审批超时，防火墙按 Fail-Closed 策略自动拒绝",
             )
         except asyncio.CancelledError:
-            self.audit_store.resolve_approval(
-                approval_id, status="cancelled", reviewer_note="MCP client disconnected/cancelled"
+            await asyncio.to_thread(
+                self.audit_store.resolve_approval,
+                approval_id,
+                status="cancelled",
+                reviewer_note="MCP client disconnected/cancelled",
             )
             raise
         finally:

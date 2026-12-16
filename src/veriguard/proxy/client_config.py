@@ -57,13 +57,27 @@ def _is_wrapped_entry(entry: dict[str, Any]) -> bool:
     return False
 
 
+def _resolve_veriguard_executable(veriguard_bin: str | None) -> str:
+    """Resolve an absolute veriguard binary path so GUI MCP clients don't fail on a stripped PATH."""
+    if veriguard_bin is not None:
+        return veriguard_bin
+    exe_name = "veriguard.exe" if sys.platform == "win32" else "veriguard"
+    sibling = Path(sys.executable).resolve().parent / exe_name
+    if sibling.is_file():
+        return str(sibling)
+    found = shutil.which("veriguard")
+    if found:
+        return str(Path(found).resolve())
+    return "veriguard"
+
+
 def wrap_mcp_client_config(
     config_path: Path | str,
     *,
     policy_path: str | None = None,
     role: str = "developer",
     enable_onnx: bool = False,
-    veriguard_bin: str = "veriguard",
+    veriguard_bin: str | None = None,
     dry_run: bool = False,
 ) -> WrapSummary:
     """Wrap all stdio `mcpServers` entries in a client JSON file with VeriGuard MCP proxy."""
@@ -78,6 +92,9 @@ def wrap_mcp_client_config(
     if not isinstance(servers, dict):
         raise ValueError("Config does not contain an `mcpServers` object.")
 
+    resolved_bin = _resolve_veriguard_executable(veriguard_bin)
+    resolved_policy = str(Path(policy_path).expanduser().resolve()) if policy_path else None
+
     summary = WrapSummary(config_path=path)
     for srv_name, entry in servers.items():
         if not isinstance(entry, dict):
@@ -90,7 +107,8 @@ def wrap_mcp_client_config(
             # Remote URL-based MCP server (url / serverUrl)
             summary.skipped_remote.append(srv_name)
             continue
-        orig_args = [str(a) for a in (entry.get("args") or [])]
+        raw_args = entry.get("args")
+        orig_args = [str(a) for a in raw_args] if isinstance(raw_args, list) else []
         proxy_args = [
             "proxy",
             "--transport",
@@ -100,8 +118,8 @@ def wrap_mcp_client_config(
             "--server-id",
             srv_name,
         ]
-        if policy_path:
-            proxy_args.extend(["--policy", str(policy_path)])
+        if resolved_policy:
+            proxy_args.extend(["--policy", resolved_policy])
         if enable_onnx:
             proxy_args.append("--onnx")
         proxy_args.append("--")
@@ -109,7 +127,7 @@ def wrap_mcp_client_config(
         proxy_args.extend(orig_args)
 
         new_entry = dict(entry)
-        new_entry["command"] = veriguard_bin
+        new_entry["command"] = resolved_bin
         new_entry["args"] = proxy_args
         servers[srv_name] = new_entry
         summary.wrapped.append(srv_name)
@@ -143,7 +161,10 @@ def unwrap_mcp_client_config(
     for srv_name, entry in servers.items():
         if not isinstance(entry, dict) or not _is_wrapped_entry(entry):
             continue
-        args = [str(a) for a in (entry.get("args") or [])]
+        raw_args = entry.get("args")
+        if not isinstance(raw_args, list):
+            continue
+        args = [str(a) for a in raw_args]
         dash_idx = args.index("--")
         orig_cmd_parts = args[dash_idx + 1 :]
         if not orig_cmd_parts:
