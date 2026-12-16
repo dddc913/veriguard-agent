@@ -1,8 +1,8 @@
 {
-  "_comment": "Replace /ABS/PATH/TO/veriguard-agent with your absolute repository path (Claude Desktop spawns MCP servers from an arbitrary working directory).",
+  "_comment": "Replace /ABS/PATH/TO/veriguard-agent and venv binary paths with your absolute local paths (or run `veriguard wrap --client claude` to auto-resolve them).",
   "mcpServers": {
     "veriguard-postgres-guarded": {
-      "command": "veriguard",
+      "command": "/ABS/PATH/TO/veriguard-agent/.venv/bin/veriguard",
       "args": [
         "proxy",
         "--policy",
@@ -18,7 +18,7 @@
       ]
     },
     "veriguard-demo-target": {
-      "command": "veriguard",
+      "command": "/ABS/PATH/TO/veriguard-agent/.venv/bin/veriguard",
       "args": [
         "proxy",
         "--policy",
@@ -26,7 +26,7 @@
         "--role",
         "developer",
         "--",
-        "python",
+        "/ABS/PATH/TO/veriguard-agent/.venv/bin/python",
         "-m",
         "veriguard.proxy.demo_vuln_server",
         "--poison",

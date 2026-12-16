@@ -8,6 +8,12 @@ storage/
 eval/results/*.tmp
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+dist/
+build/
+*.db
+*.db-wal
+*.db-shm
 volumes/
 node_modules/
 .DS_Store

@@ -12,7 +12,7 @@ mode: "enforce"
 # as soon as any virtual key exists in SQLite.
 require_api_key: false
 expose_debug_headers: true    # Set false in public production to hide internal X-VeriGuard-* routing headers
-redact_dlp_egress: false      # Set true to auto-redact API keys/PII in non-streaming upstream responses
+redact_dlp_egress: false      # Set true to auto-redact API keys/PII in JSON & streaming SSE upstream responses
 strike_decay_hours: 24.0      # Decay 1 strike every 24h of clean traffic; quarantined keys recover automatically
 default_profile: "strict"     # strict | standard | permissive
 

@@ -2,8 +2,9 @@
 
 Compares:
 1. L0+L1 Deterministic De-obfuscation + Multi-Lingual Rules (<1ms, $0)
-2. L0+L1+L2 Local ONNX DeBERTa-v3 Classifier (~30-60ms CPU, $0, zero PyTorch, immune to recursive injection)
+2. L0+L1+L2 Local ONNX DeBERTa-v3 Classifier (~19-66ms CPU, $0, zero PyTorch, immune to recursive injection)
 3. L0+L1+L2 (ONNX + Embedding Prototype Bank)
+4. Full Cascade: L0+L1+L2 (Dual Encoder) + L3 Semantic LLM Judge
 """
 
 from __future__ import annotations
@@ -15,8 +16,9 @@ from pathlib import Path
 from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+for _p in (PROJECT_ROOT / "src", PROJECT_ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from veriguard.config import get_settings
 from veriguard.security.engine import SecurityEngine

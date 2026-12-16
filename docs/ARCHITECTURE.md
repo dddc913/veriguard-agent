@@ -1,0 +1,86 @@
+# VeriGuard Architecture & Engineering Trade-Offs
+
+This document describes VeriGuard's modular runtime architecture and the core engineering decisions (ADRs) behind its guardrails, latency budgets, and failure boundaries.
+
+---
+
+## 1. End-to-End Architecture
+
+VeriGuard is structured as **three decoupled, composable runtime layers** sharing a unified security engine (`veriguard.security`) and persistent SQLite audit store (`veriguard.observability`):
+
+```mermaid
+flowchart TB
+    subgraph P1["LangGraph Compliance Review Agent (Optional [rag])"]
+        Q["Compliance Query / Arch Review"] --> IG["1. input_guard\n(L0–L3 + PII Redact)"]
+        IG -->|"Blocked"| FIN["8. finalize_output"]
+        IG -->|"Clean"| RT["2. intent_skill_router\n(qa / audit / diff + small/strong)"]
+        RT --> RET["3. mcp_retrieve\n(Hybrid Dense+BM25+RRF+Rerank)"]
+        RET -->|"Score < 0.18"| FIN
+        RET -->|"Grounded"| GEN["4. draft_generate\n(Structured JSON Contract)"]
+        GEN --> VAL["5. deterministic_validate\n(Pydantic + Citation Subset + Leak Check)"]
+        VAL -->|"Pass"| FIN
+        VAL -->|"Fail & retry < 2"| COR["6. self_correct\n(Escalate strong tier)"] --> GEN
+        VAL -->|"Retry Exhausted / Error"| FB["7. safe_fallback\n(Return raw top clauses)"] --> FIN
+    end
+
+    subgraph P2["3-Lane LLM Content Safety Gateway (/v1/*)"]
+        SDK["OpenAI / Anthropic SDK\nOne-API / Cursor"] --> AUTH["Virtual Key Auth\nSHA-256 · RPM · Quota · Expiry · Glob Models"]
+        AUTH --> ISO["ContentIsolationEngine\nL0 De-obf · L1 Rules + Quote Exemption · L2 ONNX · Safety Classifier · SQLite Crescendo"]
+        ISO -->|"PRIMARY"| UP1["Primary Pool (Tier-5)"]
+        ISO -->|"QUARANTINE"| UP2["Quarantine Pool (Ollama/Backup)\nHTTP 200 · 0 Strikes"]
+        ISO -->|"BLOCK (enforce)"| BLK["Local HTTP 400\n0 Upstream Risk · strike_worthy Gate"]
+    end
+
+    subgraph P3["Zero-Trust MCP Security Firewall (stdio & Streamable HTTP)"]
+        MCPC["Claude / Cursor / LangGraph"] <--> FW["VeriGuardMCPFirewall\nSingle-Flight Tool Scan · SHA-256 Rug-Pull Lock\nSQLGlot AST · RFC 8089 Path Jail · Egress DLP · Async HITL"] <--> MCPS["Any Upstream MCP Server"]
+        DOC["Compliance Docs (MD/PDF)"] -->|"Policy-to-Guardrail Compiler"| YAML["policies/default_guard.yaml"] -.-> FW
+    end
+```
+
+---
+
+## 2. Five Core Engineering Trade-Offs (ADRs)
+
+### ADR-01: Why 3-Lane `onnx_only_action: "quarantine"` Instead of Binary Allow/Block?
+
+- **Problem**: Prompt-injection classifiers like `ProtectAI/deberta-v3-base-prompt-injection-v2` dramatically improve recall on paraphrased overrides (`3.3% → 36.7%` on `deepset`, `92% → 100%` on our realistic gateway set), **but** produce `0.99+` overconfident false positives on benign quoted dialogue and translation tasks (`RG-B05`, `RG-B07`).
+- **Decision**: Uncorroborated lone `L2_ONNX` hits default to `QUARANTINE` rather than `BLOCK`:
+  - The client still receives HTTP `200` from an isolated fallback/local Ollama pool (zero developer workflow outage).
+  - The key receives **`0` strikes** (`strike_worthy=False`) and the signal is **excluded from multi-turn Crescendo accumulation** (`src/veriguard/security/engine.py`), preventing false positives from spiraling into permanent bans.
+- **Result**: On the 50-case realistic gateway benchmark, attack isolation reaches **100%** while benign hard-block FPR and false-strike rate both stay at **0.0%**.
+
+### ADR-02: Why Separate Prompt-Injection Detection from Harmful-Content Moderation?
+
+- **Problem**: Prompt-injection models (DeBERTa-v3) only classify *instruction override* attacks; they do not reliably score general harmful requests (weapons, self-harm, cybercrime, explicit NSFW).
+- **Decision**: Keep L0–L2 focused on obfuscation, injection, jailbreak, and MCP supply-chain exploits, while exposing a zero-PyTorch pluggable `safety_classifier` interface ([`src/veriguard/security/safety_classifier.py`](../src/veriguard/security/safety_classifier.py)) supporting `openai_moderation` (`omni-moderation-latest`), self-hosted `ollama_llama_guard` (`llama-guard3:1b`, MLCommons S1–S14), and `ollama_shieldgemma` (`shieldgemma:2b`).
+- **Trade-off**: Zero forced runtime weight for users who only need prompt-injection/MCP defense, and clean drop-in upgrade when full AUP moderation is required.
+
+### ADR-03: Why Bounded Cascading (L0/L1 < 1 ms → L2 CPU ~19–66 ms → L3 LLM ~764 ms)?
+
+- **Problem**: Running an LLM judge on every request adds `~764 ms` average latency and doubles token cost, whereas regex alone misses paraphrased attacks.
+- **Decision**:
+  - **L0 + L1** executes first in `< 0.2 ms` (handles recursive 5-layer Base64/Hex/Unicode Tag smuggling, known jailbreaks, and quote/translation exemptions).
+  - **L2 local ONNX** runs on CPU in `19–66 ms` P50 (`18.90 ms` on realistic gateway traffic; `65.51 ms` on `deepset`) at zero API cost without PyTorch.
+  - **L3 Semantic LLM** is disabled by default and recommended only for borderline scores (`0.30 <= score < block_threshold`) or decoded payloads, never blind full-traffic serialization.
+
+### ADR-04: Why LangGraph 8-Node State Machine + Deterministic Verifier (Zero Infinite Loops)?
+
+- **Problem**: Pure prompt-engineered RAG agents suffer from two production failure modes: (1) fabricating non-existent clause citations (`4.14%` in V0 Naive RAG), and (2) unbounded retry loops when an LLM fails schema checks.
+- **Decision**:
+  - **Pre-generation gate**: Clause-level Hybrid RAG (Dense + `BM25Okapi` + RRF + Cross-Encoder/Lexical Rerank) enforces an explicit low-score refusal gate (`top_score < 0.18` → early refusal with `cited_clauses=[]`).
+  - **Post-generation deterministic gate** ([`src/veriguard/agent/guardrails.py`](../src/veriguard/agent/guardrails.py)): Parses output via Pydantic `SkillOutput`, verifies `cited_clauses ⊆ retrieved_clause_ids`, checks system prompt/API key leakage, and enforces `remediation` on `HIGH`/`MEDIUM` audits.
+  - **Bounded recovery**: Failed validations route to `self_correct` (escalating to `strong` model tier) with a strict `max_retries=2` cap; exhausted retries or tool/LLM errors transition cleanly to `safe_fallback`, returning raw top-confidence authoritative clauses for human review.
+
+### ADR-05: Why AST Parsing & Cryptographic Pinning in the MCP Firewall?
+
+- **Problem**: Regex SQL blacklists are trivially bypassed via comments, CTE shadowing, writable `MERGE` CTEs, subqueries, or SQLite/Postgres RCE functions (`load_extension`, `pg_read_file`, `dblink_connect_u`, `query_to_xml`); naive path checks fail against multi-encoded `%2e%2e%2f`, `%2500`, `file:///...`, NTFS ADS (`::$DATA`), UNC paths, and SQLite WAL files (`veriguard.db-wal`); and MCP servers can silently mutate tool descriptions *after* initial trust (Rug-Pull).
+- **Decision**:
+  - **SQLGlot AST + SQLite Read-Only Authorizer** ([`src/veriguard/proxy/policy_schema.py`](../src/veriguard/proxy/policy_schema.py) & [`src/veriguard/mcp_server/server.py`](../src/veriguard/mcp_server/server.py)): Parses the full syntax tree, enforcing single-statement read-only `SELECT`/`UNION`/`INTERSECT`/`EXCEPT`, resolving CTE aliases strictly within lexical scopes (`build_scope`), blocking writable CTEs (`MERGE`/`COPY`/`ATTACH`), walking all function nodes against `FORBIDDEN_SQL_FUNCTIONS` + `pragma_`/`pg_`/`lo_`/`dblink` prefixes, rejecting system catalog tables (`sqlite_master`, `pg_shadow`, `information_schema`), and pairing built-in audit SQL with `?mode=ro` + `conn.set_authorizer`.
+  - **Single-Flight Cold-Start Audit + SHA-256 Pinning** ([`src/veriguard/proxy/firewall.py`](../src/veriguard/proxy/firewall.py) & [`transports.py`](../src/veriguard/proxy/transports.py)): Even if a client skips `tools/list` and jumps straight to `tools/call`, VeriGuard runs a single-flight audit of upstream tool metadata (`name`, `description`, `inputSchema`, `annotations`, `output_schema`), pins SHA-256 fingerprints in SQLite, and blocks mutated tools until explicitly re-pinned (`trust_updated_tool`).
+  - **Policy-to-Guardrail Compiler** ([`src/veriguard/kb/policy_compiler.py`](../src/veriguard/kb/policy_compiler.py)): Deterministically compiles enterprise Markdown/PDF compliance clauses into Pydantic-validated `guard.yaml` rules with full `policy_refs` provenance.
+
+---
+
+## 3. Security Trust Boundaries
+
+For authentication, SSRF hardening (`ALLOW_REMOTE_UPSTREAM_MUTATION=false`, cloud metadata/IPv6 NAT64/SIIT & non-canonical IP rejection on upstreams/classifiers while allowing private LAN/Docker Ollama pools, plus strict DNS private-IP rejection on outbound alert webhooks), client-header downgrade prevention, and vulnerability disclosure, see [SECURITY.md](../SECURITY.md).

@@ -37,7 +37,8 @@ RUN if [ -n "$EXTRAS" ]; then \
 COPY policies ./policies
 COPY data ./data
 
-RUN mkdir -p /app/storage && chown -R appuser:appuser /app
+RUN mkdir -p /app/storage /home/appuser/.cache/huggingface \
+    && chown -R appuser:appuser /app /home/appuser/.cache
 USER appuser
 
 EXPOSE 8000

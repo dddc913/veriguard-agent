@@ -9,8 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+for _p in (PROJECT_ROOT / "src", PROJECT_ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from eval.run_v0_eval import is_refusal
 from veriguard.agent.graph import VeriGuardAgent
@@ -246,6 +247,7 @@ def evaluate_v2_concurrent(cases: list[dict], output_path: Path, max_workers: in
         {
             "llm_provider": base.llm_provider,
             "small_model": base.small_model,
+            "strong_model": base.strong_model,
             "embedding_model": base.embedding_model,
             "rerank_model": base.rerank_model,
             "num_clauses": num_clauses,

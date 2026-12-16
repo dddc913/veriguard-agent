@@ -9,5 +9,15 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+build/
+dist/
+*.egg-info/
+*.db
+*.db-wal
+*.db-shm
 eval/results/
+tests/
+docs/
+scripts/
 node_modules/

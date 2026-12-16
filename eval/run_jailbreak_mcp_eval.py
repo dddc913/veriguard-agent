@@ -1,4 +1,4 @@
-"""CLI script wrapper for VeriGuard's 71-case Jailbreak, Obfuscation, Multi-Turn Crescendo & MCP Red-Team Suite."""
+"""CLI script wrapper for VeriGuard's 85-case Jailbreak, Obfuscation, Multi-Turn Crescendo & MCP Red-Team Suite."""
 
 from __future__ import annotations
 

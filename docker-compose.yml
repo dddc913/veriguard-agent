@@ -1,12 +1,17 @@
 # VeriGuard v3.1 — Out-of-the-Box Docker Compose (AI Relay Content Isolation Proxy + Optional Local Ollama Quarantine Pool)
 # Works on a fresh clone with ZERO .env file required!
-#   docker compose up -d                    # Start VeriGuard Relay Proxy & Admin Console on 127.0.0.1:8000
-#   docker compose --profile ollama up -d   # Also start local Ollama & wire Quarantine Pool automatically
+#   docker compose up -d
+#   # Optional local Ollama Quarantine Pool (2 commands):
+#   QUARANTINE_PROVIDER=openai_compatible docker compose --profile ollama up -d
+#   docker compose exec ollama-quarantine ollama pull qwen2.5:7b
 
 services:
   veriguard:
     container_name: veriguard-gateway
     build: .
+    env_file:
+      - path: .env
+        required: false
     environment:
       # Leave unset to auto-generate a secure ephemeral random token on boot (logged to stderr),
       # or pass your own strong secret via `VERIGUARD_ADMIN_TOKEN=... docker compose up -d`.
@@ -28,6 +33,7 @@ services:
     volumes:
       - ./policies:/app/policies:ro
       - veriguard_storage:/app/storage
+      - veriguard_hf_cache:/home/appuser/.cache/huggingface
     restart: unless-stopped
 
   ollama-quarantine:
@@ -42,4 +48,5 @@ services:
 
 volumes:
   veriguard_storage:
+  veriguard_hf_cache:
   ollama_models:
