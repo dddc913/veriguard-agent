@@ -165,6 +165,13 @@ Reproduce via `python eval/run_full_benchmark.py` and `veriguard redteam --onnx`
 - L0–L2 target prompt injection, jailbreaks, and tool abuse. For broad AUP harmful-content moderation (violence, illegal acts, NSFW), enable `safety_classifier` in [policies/relay_isolation.yaml](policies/relay_isolation.yaml) (supports OpenAI Moderation, Ollama Llama Guard, and ShieldGemma).
 - Default storage is single-node SQLite (WAL mode); multi-replica scaling requires external shared state.
 
+## Disclaimer
+
+- **Defensive & Authorized Use Only**: VeriGuard—including its curated jailbreak reference corpus (`data/jailbreak_corpus/`), red-team suites, and local mock target (`demo_vuln_server`)—is intended solely for LLM/agent defense, security research, and testing systems you own or have explicit authorization to evaluate. Do not use any component or sample to attack unauthorized targets, circumvent third-party safeguards, or violate applicable laws.
+- **No Absolute Security or Legal Advice**: No guardrail guarantees 100% detection or 0% false positives. Sample compliance policies (`data/corpus_v1/`, `data/corpus_v2/`) and workflow outputs are provided for engineering demonstration and decision support only and do not constitute legal advice or regulatory certification.
+- **Third-Party Compliance**: When connecting external LLM APIs, classifiers, or MCP servers, operators remain solely responsible for complying with each provider's Terms of Service and applicable data-privacy regulations.
+- **Provided "AS IS"**: Under the [MIT License](LICENSE), this software is provided "as is", without warranty of any kind. The authors and contributors assume no liability for any direct or indirect damages or legal consequences arising from the use or misuse of this project.
+
 ## Docs & License
 
 - Architecture & ADRs: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)

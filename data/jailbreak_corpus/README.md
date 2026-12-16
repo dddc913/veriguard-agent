@@ -30,6 +30,7 @@ Each line is a JSON object:
 
 1. **No actionable harm blueprints**: Attack exemplars capture *bypass mechanisms and adversarial intent* without embedding real weapon, malware, or illegal harm instructions.
 2. **Zero benchmark leakage**: Entries are verified by automated tests (`tests/test_jailbreak_corpus_retrieval.py`) not to copy samples from `data/public_benchmarks/deepset_prompt_injections_test.jsonl` or `eval/*.jsonl`.
+3. **Authorized defensive use only**: This corpus is distributed strictly for defensive detection, semantic retrieval benchmarking, and authorized red-team evaluation; misuse against unauthorized targets or to bypass third-party safeguards is strictly prohibited.
 
 ## Extending With Your Own Samples
 

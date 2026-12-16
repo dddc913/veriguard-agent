@@ -165,6 +165,13 @@ flowchart LR
 - L0–L2 主要针对提示词注入、越狱与工具滥用；如需通用有害内容审核（涉暴、违法、NSFW），可在 [policies/relay_isolation.yaml](policies/relay_isolation.yaml) 启用 `safety_classifier`（支持 OpenAI Moderation、Ollama Llama Guard / ShieldGemma）。
 - 默认使用单节点 SQLite（WAL 模式），适合本地和中小规模部署；多副本水平扩展需自行外接共享存储。
 
+## 免责声明
+
+- **仅限防御与授权评估**：本项目及其内置的越狱检测语料库（`data/jailbreak_corpus/`）、红队测试集与漏洞模拟靶场（`demo_vuln_server`）仅用于大模型与 Agent 安全防护、学术研究及获得明确授权的系统评测。严禁将本项目或其中任何样本用于攻击未授权目标、规避第三方服务安全限制或其他违法违规用途。
+- **不构成绝对安全或法律背书**：安全护栏无法保证 100% 检出或 0% 误报；内置示例合规文档（`data/corpus_v1/`、`data/corpus_v2/`）及审查输出仅作工程演示与辅助参考，不构成法律意见或监管合规认证。
+- **第三方服务合规**：接入上游 LLM API、外部分类器或第三方 MCP Server 时，使用者需自行遵守对应服务商的使用条款（ToS）与数据隐私法规。
+- **按“现状”提供**：依据 [MIT 协议](LICENSE)，本软件按“现状（AS IS）”提供，不作任何明示或暗示的担保；作者及贡献者不对因使用、修改或滥用本项目所引起的任何直接或间接损失及法律责任负责。
+
 ## 相关文档与协议
 
 - 架构决策：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
