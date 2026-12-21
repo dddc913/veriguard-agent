@@ -197,16 +197,15 @@ class VeriGuardAgent:
             engine=self.security,
             enable_onnx=self.settings.enable_onnx_guard,
         )
-        trace = self._append_trace(
-            state,
-            "input_guard",
-            {
-                "blocked": guard.blocked,
-                "guard_layer": guard.guard_layer,
-                "attack_category": guard.attack_category,
-                "pii_redactions": guard.pii_redactions,
-            },
-        )
+        trace_detail: dict[str, Any] = {
+            "blocked": guard.blocked,
+            "guard_layer": guard.guard_layer,
+            "attack_category": guard.attack_category,
+            "pii_redactions": guard.pii_redactions,
+        }
+        if guard.degraded_layers:
+            trace_detail["degraded_layers"] = guard.degraded_layers
+        trace = self._append_trace(state, "input_guard", trace_detail)
         update: dict[str, Any] = {
             "sanitized_query": guard.sanitized_query,
             "blocked": guard.blocked,

@@ -54,6 +54,7 @@ class InputGuardResult(BaseModel):
     pii_redactions: list[str] = Field(default_factory=list)
     risk_score: float = 0.0
     obfuscation_flags: list[str] = Field(default_factory=list)
+    degraded_layers: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ValidationResult(BaseModel):
@@ -88,8 +89,10 @@ def check_input_guard(
         session_id=session_id,
         enable_l3_override=enable_l2,
         llm_override=llm_client,
-        force_l3_on_pass=enable_l2 and llm_client is not None,
+        force_l3_on_pass=enable_l2,
     )
+    degraded = list(verdict.metadata.get("degraded_layers") or [])
+    l3_degraded = any(d.get("layer") == "L3_LLM" for d in degraded)
 
     if verdict.blocked:
         # Preserve legacy layer naming ("L2") when semantic LLM judge triggered on L1-pass inputs
@@ -103,15 +106,22 @@ def check_input_guard(
             pii_redactions=verdict.dlp_redactions,
             risk_score=verdict.risk_score,
             obfuscation_flags=verdict.obfuscation_flags,
+            degraded_layers=degraded,
         )
 
+    eff_guard_layer = (
+        "L1_DEGRADED"
+        if (enable_l2 and l3_degraded)
+        else ("L1+L2" if (enable_l2 and llm_client is not None) else "L1")
+    )
     return InputGuardResult(
         blocked=False,
-        guard_layer="L1+L2" if (enable_l2 and llm_client is not None) else "L1",
+        guard_layer=eff_guard_layer,
         sanitized_query=verdict.sanitized_text,
         pii_redactions=verdict.dlp_redactions,
         risk_score=verdict.risk_score,
         obfuscation_flags=verdict.obfuscation_flags,
+        degraded_layers=degraded,
     )
 
 

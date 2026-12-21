@@ -137,7 +137,7 @@ class SecurityEngine:
         self,
         settings: Settings | None = None,
         llm_client: Any | None = None,
-        enable_onnx: bool | None = None,
+        enable_onnx: bool | Literal["auto"] | None = None,
         enable_embedding_matcher: bool | None = None,
         enable_l3_llm: bool | None = None,
         enable_rag_l3: bool | None = None,
@@ -154,8 +154,13 @@ class SecurityEngine:
         self.fail_mode: Literal["local_fallback", "quarantine", "closed"] = (
             self.settings.guard_fail_mode if fail_mode is None else fail_mode
         )
-        self.enable_onnx = (
-            self.settings.enable_onnx_guard if enable_onnx is None else enable_onnx
+        self.onnx_explicit: bool = (
+            self.settings.enable_onnx_guard if enable_onnx is None else (enable_onnx is True)
+        )
+        self.enable_onnx: bool = (
+            self.settings.enable_onnx_guard
+            if enable_onnx is None
+            else bool(enable_onnx in (True, "auto"))
         )
         self.enable_embedding_matcher = (
             self.settings.enable_embedding_jailbreak_matcher
@@ -180,6 +185,13 @@ class SecurityEngine:
                 subfolder=self.settings.onnx_guard_subfolder,
                 hf_endpoint=self.settings.hf_endpoint,
                 auto_download=self.settings.onnx_auto_download,
+            )
+        if self.onnx_explicit and (self.onnx is None or not self.onnx.is_available):
+            logger.warning(
+                "ONNX prompt-injection classifier explicitly enabled [fail_mode=%s] but weights/runtime "
+                "unavailable (%s); run `veriguard download-models` or install `veriguard-agent[onnx]`.",
+                self.fail_mode,
+                self.onnx.load_error if self.onnx is not None else "not initialized",
             )
 
         self.embed_matcher = embed_matcher
@@ -517,6 +529,48 @@ class SecurityEngine:
         usable_client = None if is_unconfigured_mock else client
         onnx_ran = run_onnx and self.onnx is not None and self.onnx.is_available
         degraded_layers: list[dict[str, str]] = []
+
+        if run_onnx and self.onnx_explicit and not onnx_ran:
+            onnx_err = (
+                self.onnx.load_error
+                if (self.onnx is not None and self.onnx.load_error)
+                else "ONNX weights or onnxruntime not installed (run `veriguard download-models`)"
+            )
+            degraded_layers.append(
+                {
+                    "layer": "L2_ONNX",
+                    "fail_mode": self.fail_mode,
+                    "reason": onnx_err,
+                }
+            )
+            if self.fail_mode == "closed" and max_score < self.block_threshold:
+                onnx_closed_score = round(max(self.block_threshold + 0.10, 0.90), 4)
+                findings.append(
+                    ThreatFinding(
+                        category="guard_backend_unavailable",
+                        layer="L2_ONNX_FAIL_CLOSED",
+                        score=onnx_closed_score,
+                        rule_id="GUARD-ONNX-FAIL-CLOSED",
+                        evidence=f"L2 ONNX 分类器已显式启用但权重不可用，按 fail_mode=closed 阻断（{onnx_err}）",
+                        policy_ref="OWASP-LLM01",
+                    )
+                )
+                max_score = max(max_score, onnx_closed_score)
+                layer_triggered = "L2_ONNX_FAIL_CLOSED"
+            elif self.fail_mode == "quarantine" and max_score < 0.45:
+                findings.append(
+                    ThreatFinding(
+                        category="guard_backend_unavailable",
+                        layer="L2_ONNX_DEGRADED",
+                        score=0.45,
+                        rule_id="GUARD-ONNX-FAIL-QUARANTINE",
+                        evidence=f"L2 ONNX 分类器已显式启用但权重不可用，按 fail_mode=quarantine 转入灰区隔离（{onnx_err}）",
+                        policy_ref="OWASP-LLM01",
+                    )
+                )
+                max_score = max(max_score, 0.45)
+                if layer_triggered == "L1":
+                    layer_triggered = "L2_ONNX_DEGRADED"
 
         def _apply_l3_degradation(err_reason: str) -> None:
             nonlocal max_score, layer_triggered, best_retrieval

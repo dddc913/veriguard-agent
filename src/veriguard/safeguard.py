@@ -1,8 +1,8 @@
 """Drop-in in-process Python Safeguard SDK for LangChain, LangGraph, and Agent applications.
 
-Designed specifically to replace overseas-hardcoded or silently fail-open `safeguard.py` wrappers
-(e.g., `langchain-groq` / `GPT_OSS_SAFEGUARD_20B` modules that silently return `SAFE` when an
-API key is missing) with:
+Designed specifically to replace single-vendor cloud-locked or silently fail-open `safeguard.py`
+wrappers (modules that silently skip safety checks and return `SAFE` whenever a cloud API key is
+missing) with:
 1. Always-on local defense (L0 recursive de-obfuscation + L1 bilingual rules + PII/secret DLP +
    contrastive jailbreak corpus retrieval) with zero overseas network calls;
 2. Optional domestic / intranet semantic LLM judging (DeepSeek, Qwen/DashScope, SiliconFlow, or
@@ -172,7 +172,7 @@ class Safeguard:
         redact_pii: bool = True,
         enable_onnx: bool = False,
     ) -> Safeguard:
-        """Local rules/DLP/corpus + DeepSeek API semantic detection (zero Groq/overseas dependency)."""
+        """Local rules/DLP/corpus + DeepSeek API semantic detection (zero overseas cloud dependency)."""
         resolved_key = (
             api_key
             if api_key is not None

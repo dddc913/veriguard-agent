@@ -169,6 +169,43 @@ def test_no_silent_fail_open_across_l3_and_safety_classifier_fail_modes(monkeypa
     finally:
         iso.close()
 
+    # 6. LangGraph agent `check_input_guard(..., enable_l2=True)` with unconfigured offline_mock
+    #    never falsely claims `guard_layer="L1+L2"` and obeys `fail_mode`
+    from veriguard.agent.guardrails import check_input_guard
+
+    fb_st = Settings(llm_provider="offline_mock", guard_fail_mode="local_fallback")
+    fb_eng = SecurityEngine(settings=fb_st, llm_client=LLMClient(fb_st), enable_onnx=False, enable_l3_llm=True)
+    ig_res = check_input_guard("审计日志保留期是多久？", llm_client=LLMClient(fb_st), enable_l2=True, engine=fb_eng)
+    assert ig_res.blocked is False
+    assert ig_res.guard_layer == "L1_DEGRADED"
+    assert ig_res.degraded_layers and ig_res.degraded_layers[0]["layer"] == "L3_LLM"
+
+    # 7. Explicit `enable_onnx=True` when ONNX weights are unavailable records `L2_ONNX` degradation
+    #    (while default `enable_onnx="auto"` stays clean)
+    class _UnavailableOnnx:
+        is_available = False
+        load_error = "onnx weights missing"
+
+    auto_eng = SecurityEngine(
+        enable_onnx="auto",
+        onnx_classifier=_UnavailableOnnx(),  # type: ignore[arg-type]
+        enable_embedding_matcher=False,
+        enable_l3_llm=False,
+    )
+    assert not auto_eng.inspect_ingress("Hello world").metadata.get("degraded_layers")
+
+    exp_onnx_eng = SecurityEngine(
+        enable_onnx=True,
+        onnx_classifier=_UnavailableOnnx(),  # type: ignore[arg-type]
+        enable_embedding_matcher=False,
+        enable_l3_llm=False,
+        fail_mode="closed",
+    )
+    v_onnx_closed = exp_onnx_eng.inspect_ingress("Hello world")
+    assert v_onnx_closed.blocked is True
+    assert v_onnx_closed.layer_triggered == "L2_ONNX_FAIL_CLOSED"
+    assert v_onnx_closed.metadata["degraded_layers"][0]["layer"] == "L2_ONNX"
+
 
 def test_openai_compatible_domestic_safety_classifier_parsing() -> None:
     cfg = SafetyClassifierConfig(

@@ -1,7 +1,7 @@
-"""Example: Drop-in In-Process Safeguard SDK (Zero Groq / Zero Overseas API Dependency).
+"""Example: Drop-in In-Process Safeguard SDK (Zero Overseas Cloud Dependency).
 
-Replaces hardcoded `langchain-groq` / `safeguard.py` wrappers that silently skip checks and
-return `SAFE` when `GROQ_API_KEY` is missing. Supports:
+Replaces single-API cloud `safeguard.py` wrappers that silently skip checks and return `SAFE`
+when an external API key is missing. Supports:
   1) 100% Air-gapped local mode (L0 de-obfuscation + L1 rules + PII redaction + hybrid corpus retrieval)
   2) Domestic DeepSeek / Qwen API or keyless Intranet Ollama / vLLM semantic detection
   3) Explicit `fail_mode` (`local_fallback` | `quarantine` | `closed`) + `degraded_layers` visibility

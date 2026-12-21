@@ -394,7 +394,6 @@ class ContentIsolationEngine:
     ) -> None:
         self.config = config or RelayIsolationConfig()
         onnx_cfg = self.config.routing.enable_onnx_l2
-        eff_onnx = True if onnx_cfg in (True, "auto") else False
         standalone_llm = None
         if security_engine is None and self.config.routing.enable_l3_llm:
             from veriguard.config import get_settings
@@ -405,7 +404,7 @@ class ContentIsolationEngine:
                 standalone_llm = LLMClient(st)
         self.security = security_engine or SecurityEngine(
             llm_client=standalone_llm,
-            enable_onnx=eff_onnx,
+            enable_onnx=onnx_cfg,
             enable_embedding_matcher=self.config.routing.enable_embed_l2,
             enable_l3_llm=self.config.routing.enable_l3_llm,
             corpus_paths=self.config.routing.corpus_paths or None,
@@ -557,7 +556,15 @@ class ContentIsolationEngine:
             non_onnx_findings = [
                 f
                 for f in findings
-                if f.layer not in ("L2_ONNX", "L3_DEGRADED", "L3_FAIL_CLOSED", "SAFETY_DEGRADED")
+                if f.layer
+                not in (
+                    "L2_ONNX",
+                    "L2_ONNX_DEGRADED",
+                    "L2_ONNX_FAIL_CLOSED",
+                    "L3_DEGRADED",
+                    "L3_FAIL_CLOSED",
+                    "SAFETY_DEGRADED",
+                )
                 and f.category != "guard_backend_unavailable"
             ]
             session_turn_score = max((f.score for f in non_onnx_findings), default=0.0)
@@ -600,15 +607,24 @@ class ContentIsolationEngine:
                 continue
             if f.layer == "L2_EMBED" and self.config.routing.embed_only_action == "quarantine":
                 continue
-            if f.category == "custom_quarantine" or f.layer in ("L3_DEGRADED",) or (
-                f.layer == "SAFETY_DEGRADED" and f.score < b_thr
+            if (
+                f.category == "custom_quarantine"
+                or f.layer in ("L3_DEGRADED", "L2_ONNX_DEGRADED")
+                or (f.layer == "SAFETY_DEGRADED" and f.score < b_thr)
             ):
                 continue
             # In strict/standard/permissive profiles, only categories listed in blocked_categories (or corroborated neural/L3/SESSION/SAFETY/FAIL-CLOSED hits) hard-block
             if (
                 not blocked_cat_set
                 or f.category in blocked_cat_set
-                or f.layer in ("L3_LLM", "L3_FAIL_CLOSED", "SESSION", "SAFETY_CLASSIFIER")
+                or f.layer
+                in (
+                    "L3_LLM",
+                    "L3_FAIL_CLOSED",
+                    "L2_ONNX_FAIL_CLOSED",
+                    "SESSION",
+                    "SAFETY_CLASSIFIER",
+                )
                 or (f.layer == "SAFETY_DEGRADED" and f.score >= b_thr)
                 or (f.layer == "L2_EMBED" and self.config.routing.embed_only_action == "block")
                 or (f.layer == "L2_ONNX" and self.config.routing.onnx_only_action == "block")

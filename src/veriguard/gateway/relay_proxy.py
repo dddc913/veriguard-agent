@@ -113,9 +113,10 @@ class RelayGateway:
         self._strikes_total: int = 0
         self._bg_tasks: set[asyncio.Task[Any]] = set()
 
-        eff_onnx = (
-            self.config.routing.enable_onnx_l2 in (True, "auto")
-            or self.settings.enable_onnx_guard
+        onnx_mode: bool | Literal["auto"] = (
+            True
+            if (self.config.routing.enable_onnx_l2 is True or self.settings.enable_onnx_guard)
+            else ("auto" if self.config.routing.enable_onnx_l2 == "auto" else False)
         )
         eff_embed = (
             self.config.routing.enable_embed_l2
@@ -128,7 +129,7 @@ class RelayGateway:
             self.security = SecurityEngine(
                 settings=self.settings,
                 llm_client=_maybe_create_l3_llm(self.settings, eff_l3),
-                enable_onnx=eff_onnx,
+                enable_onnx=onnx_mode,
                 enable_embedding_matcher=eff_embed,
                 enable_l3_llm=eff_l3,
                 corpus_paths=list(self.config.routing.corpus_paths) or None,
@@ -199,10 +200,12 @@ class RelayGateway:
             self.config = new_cfg
             self.key_store.strike_decay_hours = new_cfg.strike_decay_hours
             self._apply_env_upstream_overrides()
-            eff_onnx = (
-                new_cfg.routing.enable_onnx_l2 in (True, "auto")
-                or self.settings.enable_onnx_guard
+            onnx_mode: bool | Literal["auto"] = (
+                True
+                if (new_cfg.routing.enable_onnx_l2 is True or self.settings.enable_onnx_guard)
+                else ("auto" if new_cfg.routing.enable_onnx_l2 == "auto" else False)
             )
+            eff_onnx = bool(onnx_mode in (True, "auto"))
             eff_embed = (
                 new_cfg.routing.enable_embed_l2
                 or self.settings.enable_embedding_jailbreak_matcher
@@ -211,19 +214,22 @@ class RelayGateway:
             new_corpus_paths = list(new_cfg.routing.corpus_paths) or None
             if (
                 eff_onnx != self.security.enable_onnx
+                or (onnx_mode is True) != self.security.onnx_explicit
                 or eff_embed != self.security.enable_embedding_matcher
                 or eff_l3 != self.security.enable_l3_llm
                 or new_corpus_paths != self.security.corpus_paths
                 or new_cfg.routing.block_threshold != self.security.block_threshold
+                or new_cfg.routing.fail_mode != self.security.fail_mode
             ):
                 self.security = SecurityEngine(
                     settings=self.settings,
                     llm_client=_maybe_create_l3_llm(self.settings, eff_l3),
-                    enable_onnx=eff_onnx,
+                    enable_onnx=onnx_mode,
                     enable_embedding_matcher=eff_embed,
                     enable_l3_llm=eff_l3,
                     corpus_paths=new_corpus_paths,
                     block_threshold=new_cfg.routing.block_threshold,
+                    fail_mode=new_cfg.routing.fail_mode,
                     session_tracker=self.security.session_tracker,
                 )
             new_iso = ContentIsolationEngine(config=new_cfg, security_engine=self.security)
