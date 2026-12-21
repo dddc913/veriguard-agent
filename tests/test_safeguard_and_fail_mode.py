@@ -301,3 +301,24 @@ def test_drop_in_safeguard_sdk_messages_output_and_langgraph_node() -> None:
         assert bad_state["safety"] == "UNSAFE"
     finally:
         guard.close()
+
+
+def test_fresh_interpreter_import_orders_have_no_circular_imports() -> None:
+    """Guard against circular imports regardless of which subpackage is imported first."""
+    import subprocess
+    import sys
+
+    for mod in (
+        "veriguard.llm.client",
+        "veriguard.kb.v0_naive_rag",
+        "veriguard.security.ssrf",
+        "veriguard.security.engine",
+        "veriguard",
+    ):
+        proc = subprocess.run(
+            [sys.executable, "-c", f"import {mod}"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert proc.returncode == 0, f"Fresh import of {mod} failed:\n{proc.stderr}"

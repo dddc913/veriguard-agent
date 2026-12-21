@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 from veriguard.config import Settings, get_settings
-from veriguard.llm.client import LLMClient
 from veriguard.security.corpus_retriever import SemanticRetrievalResult
 from veriguard.security.models import (
     NormalizationResult,
@@ -524,7 +523,9 @@ class SecurityEngine:
         use_l3 = self.enable_l3_llm if enable_l3_override is None else enable_l3_override
         client = llm_override or self.llm_client
         is_unconfigured_mock = (
-            type(client) is LLMClient and getattr(client, "settings", self.settings).llm_provider == "offline_mock"
+            type(client).__module__ == "veriguard.llm.client"
+            and type(client).__name__ == "LLMClient"
+            and getattr(client, "settings", self.settings).llm_provider == "offline_mock"
         )
         usable_client = None if is_unconfigured_mock else client
         onnx_ran = run_onnx and self.onnx is not None and self.onnx.is_available

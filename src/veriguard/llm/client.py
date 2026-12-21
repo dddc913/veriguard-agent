@@ -15,11 +15,12 @@ from openai import OpenAI
 from pydantic import BaseModel
 
 from veriguard.config import Settings, get_settings
-from veriguard.security.ssrf import is_keyless_local_base_url, is_placeholder_api_key
 
 
 def can_create_live_llm(settings: Settings) -> bool:
     """Return True when `settings` can connect to a real OpenAI-compatible or keyless intranet LLM."""
+    from veriguard.security.ssrf import is_keyless_local_base_url, is_placeholder_api_key
+
     if settings.llm_provider != "openai_compatible":
         return False
     if not is_placeholder_api_key(settings.llm_api_key):
@@ -78,6 +79,8 @@ class Embedder:
         self._fastembed: Any = None
 
         if self.settings.embedding_provider == "openai_compatible":
+            from veriguard.security.ssrf import is_keyless_local_base_url, is_placeholder_api_key
+
             raw_key = self.settings.embedding_api_key
             if is_placeholder_api_key(raw_key):
                 raw_key = self.settings.llm_api_key
@@ -161,6 +164,8 @@ class LLMClient:
         self.settings = settings or get_settings()
         self._client: OpenAI | None = None
         if self.settings.llm_provider == "openai_compatible":
+            from veriguard.security.ssrf import is_keyless_local_base_url, is_placeholder_api_key
+
             if is_placeholder_api_key(self.settings.llm_api_key):
                 if is_keyless_local_base_url(self.settings.llm_base_url):
                     resolved_key = "EMPTY"
