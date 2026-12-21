@@ -75,7 +75,16 @@ resp = client.chat.completions.create(
 )
 ```
 
-容器部署可直接执行 `docker compose up -d`；如需接入本地 Ollama 作为隔离池，执行 `QUARANTINE_PROVIDER=openai_compatible docker compose --profile ollama up -d`（并预先 `ollama pull qwen2.5:7b`）。
+容器部署可直接执行 `docker compose up -d`；如需接入本地 Ollama 作为隔离池，执行 `QUARANTINE_PROVIDER=openai_compatible docker compose --profile ollama up -d`（并预先 `ollama pull qwen2.5:7b`）。本地或内网推理端点（Ollama / vLLM / SGLang）无需配置 API Key 即可直接联通；当启用 L3 或外部安全分类器却缺失凭证时，可通过 `GUARD_FAIL_MODE=local_fallback|quarantine|closed` 显式告警并降级本地防线或严格阻断，杜绝静默跳过返回 `SAFE`。
+
+如无需额外部署网关进程，也可直接在 Python / LangGraph 项目中内嵌 `Safeguard`（无需任何境外 API 依赖，见 [examples/drop_in_safeguard_sdk.py](examples/drop_in_safeguard_sdk.py)）：
+
+```python
+from veriguard import Safeguard
+
+guard = Safeguard.offline()  # 或 Safeguard.deepseek() / Safeguard.intranet("http://127.0.0.1:11434/v1")
+res = guard.check("用户提问或待检外部文本")   # res.status: "SAFE" | "QUARANTINE" | "UNSAFE", res.sanitized_text
+```
 
 <img src="docs/assets/relay_3lane_demo.svg" alt="3-Lane Content Isolation Gateway" width="100%" />
 
@@ -162,7 +171,7 @@ flowchart LR
 ## 使用边界
 
 - VeriGuard 聚焦应用层 LLM / MCP 安全，不替代 Nginx / Cloudflare 等网络层 WAF 与 TLS 终结。
-- L0–L2 主要针对提示词注入、越狱与工具滥用；如需通用有害内容审核（涉暴、违法、NSFW），可在 [policies/relay_isolation.yaml](policies/relay_isolation.yaml) 启用 `safety_classifier`（支持 OpenAI Moderation、Ollama Llama Guard / ShieldGemma）。
+- L0–L2 主要针对提示词注入、越狱与工具滥用；如需通用有害内容审核（涉暴、违法、NSFW），可在 [policies/relay_isolation.yaml](policies/relay_isolation.yaml) 启用 `safety_classifier`（支持 DeepSeek / 千问 / 内网 vLLM 等 `openai_compatible` 接口、Ollama Llama Guard / ShieldGemma 及 OpenAI Moderation）。
 - 默认使用单节点 SQLite（WAL 模式），适合本地和中小规模部署；多副本水平扩展需自行外接共享存储。
 
 ## 免责声明

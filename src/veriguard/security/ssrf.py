@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from urllib.parse import urlparse
 
 ALLOWED_UPSTREAM_ENV_VARS: frozenset[str] = frozenset(
     {
@@ -11,6 +12,9 @@ ALLOWED_UPSTREAM_ENV_VARS: frozenset[str] = frozenset(
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
         "DEEPSEEK_API_KEY",
+        "DASHSCOPE_API_KEY",
+        "ZHIPUAI_API_KEY",
+        "MOONSHOT_API_KEY",
         "QUARANTINE_API_KEY",
         "SILICONFLOW_API_KEY",
     }
@@ -70,6 +74,51 @@ def is_allowed_upstream_env_var(name: str) -> bool:
     if not re.fullmatch(r"[A-Z][A-Z0-9_]{1,63}", clean):
         return False
     return clean in ALLOWED_UPSTREAM_ENV_VARS or clean.startswith(ALLOWED_UPSTREAM_ENV_PREFIXES)
+
+
+_PLACEHOLDER_API_KEYS: frozenset[str] = frozenset(
+    {
+        "",
+        "your_api_key_here",
+        "sk-your-key",
+        "changeme",
+        "todo",
+        "none",
+    }
+)
+
+
+def is_placeholder_api_key(value: str | None) -> bool:
+    """Return True when an API key is blank or an unconfigured template placeholder."""
+    if value is None:
+        return True
+    return value.strip().lower() in _PLACEHOLDER_API_KEYS
+
+
+def is_keyless_local_base_url(url: str) -> bool:
+    """Return True for loopback, RFC1918 private LAN, or intranet service URLs (e.g. Ollama / vLLM)
+    that legitimately run without Bearer API keys, while rejecting cloud metadata SSRF targets."""
+    raw = (url or "").strip()
+    if not raw:
+        return False
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower().strip("[]").rstrip(".")
+    if not host or _is_forbidden_ssrf_host(host):
+        return False
+    if host == "localhost" or host.endswith((".local", ".lan", ".svc.cluster.local")):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        v4 = _unwrap_embedded_ipv4(ip)
+        target_ip: ipaddress.IPv4Address | ipaddress.IPv6Address = v4 if v4 is not None else ip
+        if target_ip.is_link_local or target_ip.is_multicast or target_ip.is_unspecified:
+            return False
+        return bool(target_ip.is_loopback or target_ip.is_private)
+    except ValueError:
+        # Single-label Docker Compose / Kubernetes service names (e.g. http://ollama:11434/v1, http://vllm:8000/v1)
+        return "." not in host and bool(re.fullmatch(r"[a-z0-9][a-z0-9\-]{0,62}", host))
 
 
 def _try_parse_non_canonical_ipv4(clean: str) -> ipaddress.IPv4Address | None:

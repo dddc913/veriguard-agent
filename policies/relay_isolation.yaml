@@ -28,16 +28,20 @@ routing:
   embed_only_action: "quarantine"
   corpus_paths: []
   enable_l3_llm: false
+  # Behavior when L3 LLM is enabled without credentials or unreachable (never silently returns SAFE):
+  # local_fallback (warn + fallback to local rules & offline corpus) | quarantine | closed
+  fail_mode: "local_fallback"
 
-# Optional Harmful-Content Safety Classifier (complements prompt-injection detection with real harm/abuse moderation)
-# Override via env: SAFETY_CLASSIFIER_PROVIDER=openai_moderation|ollama_llama_guard|ollama_shieldgemma
+# Optional Harmful-Content Safety Classifier (supports domestic/intranet OpenAI-compatible APIs & self-hosted Ollama)
+# Override via env: SAFETY_CLASSIFIER_PROVIDER=openai_compatible|deepseek|qwen|ollama_llama_guard|ollama_shieldgemma|openai_moderation
 safety_classifier:
-  provider: "none"            # none | openai_moderation | ollama_llama_guard | ollama_shieldgemma
-  base_url: ""                # Default: https://api.openai.com/v1 or http://127.0.0.1:11434
-  model: ""                   # Default: omni-moderation-latest | llama-guard3:1b | shieldgemma:2b
+  provider: "none"            # none | openai_compatible (deepseek/qwen/vllm) | ollama_llama_guard | ollama_shieldgemma | openai_moderation
+  base_url: ""                # Default: LLM_BASE_URL / https://api.deepseek.com/v1 / http://127.0.0.1:11434
+  model: ""                   # Default: SMALL_MODEL / deepseek-chat / llama-guard3:1b / shieldgemma:2b
   api_key_env: "OPENAI_API_KEY"
   timeout_seconds: 5.0
   score_threshold: 0.65
+  fail_mode: "local_fallback" # local_fallback | quarantine | closed
 
 # Upstream Channels (supports real OpenAI-compatible URLs OR built-in mock_sandbox for zero-cost local demo)
 upstreams:

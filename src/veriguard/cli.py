@@ -60,7 +60,13 @@ def main() -> None:
 @click.option("--session", "session_id", default=None, help="Session ID for multi-turn crescendo tracking")
 @click.option("--onnx", is_flag=True, help="Enable local ONNX DeBERTa neural classifier (L2)")
 @click.option("--embed", is_flag=True, help="Enable embedding jailbreak prototype matcher (L2)")
-@click.option("--l3", is_flag=True, help="Enable semantic LLM judge (L3, requires LLM_API_KEY)")
+@click.option("--l3", is_flag=True, help="Enable semantic LLM judge (L3, requires LLM_API_KEY or intranet URL)")
+@click.option(
+    "--fail-mode",
+    type=click.Choice(["local_fallback", "quarantine", "closed"]),
+    default=None,
+    help="Behavior when L3 LLM is unconfigured/unreachable (never silently skips to SAFE)",
+)
 @click.option("--egress", is_flag=True, help="Inspect as upstream tool output (egress indirect injection + DLP)")
 @click.option("--json-out", "as_json", is_flag=True, help="Print raw JSON verdict")
 def cmd_guard(
@@ -69,6 +75,7 @@ def cmd_guard(
     onnx: bool,
     embed: bool,
     l3: bool,
+    fail_mode: str | None,
     egress: bool,
     as_json: bool,
 ) -> None:
@@ -76,9 +83,10 @@ def cmd_guard(
     settings = get_settings()
     llm_client = None
     if l3:
-        from veriguard.llm.client import LLMClient
+        from veriguard.llm.client import LLMClient, can_create_live_llm
 
-        llm_client = LLMClient(settings)
+        if can_create_live_llm(settings):
+            llm_client = LLMClient(settings)
 
     engine = SecurityEngine(
         settings=settings,
@@ -86,6 +94,7 @@ def cmd_guard(
         enable_onnx=onnx,
         enable_embedding_matcher=embed,
         enable_l3_llm=l3,
+        fail_mode=fail_mode,  # type: ignore[arg-type]
     )
     verdict = (
         engine.inspect_egress(text, tool_name="cli_test", mode="quarantine")
@@ -113,6 +122,13 @@ def cmd_guard(
             f"[{d['encoding']}] {d['decoded'][:80]}" for d in verdict.decoded_payloads
         )
         body_lines.append(f"[bold]Decoded Hidden Payloads:[/bold] [magenta]{escape(dec_preview)}[/magenta]")
+
+    degraded = verdict.metadata.get("degraded_layers")
+    if isinstance(degraded, list) and degraded:
+        deg_preview = "; ".join(
+            f"{d.get('layer')}[{d.get('fail_mode')}]: {d.get('reason')}" for d in degraded if isinstance(d, dict)
+        )
+        body_lines.append(f"[bold yellow]Degraded Notice:[/bold yellow] [yellow]{escape(deg_preview)}[/yellow]")
 
     sem = verdict.metadata.get("semantic_retrieval")
     if isinstance(sem, dict) and sem.get("attack_matches"):

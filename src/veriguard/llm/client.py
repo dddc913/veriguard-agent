@@ -15,6 +15,17 @@ from openai import OpenAI
 from pydantic import BaseModel
 
 from veriguard.config import Settings, get_settings
+from veriguard.security.ssrf import is_keyless_local_base_url, is_placeholder_api_key
+
+
+def can_create_live_llm(settings: Settings) -> bool:
+    """Return True when `settings` can connect to a real OpenAI-compatible or keyless intranet LLM."""
+    if settings.llm_provider != "openai_compatible":
+        return False
+    if not is_placeholder_api_key(settings.llm_api_key):
+        return True
+    return is_keyless_local_base_url(settings.llm_base_url)
+
 
 CLAUSE_ID_RE = re.compile(r"\[((?=[^\]\s]*\d)[A-Z][A-Z0-9]{1,15}(?:-[A-Z0-9]{1,12}){1,3})\]")
 _FASTEMBED_CACHE: dict[str, Any] = {}
@@ -67,11 +78,19 @@ class Embedder:
         self._fastembed: Any = None
 
         if self.settings.embedding_provider == "openai_compatible":
-            api_key = self.settings.embedding_api_key or self.settings.llm_api_key
-            if not api_key or api_key == "your_api_key_here":
-                raise ValueError(
-                    "EMBEDDING_PROVIDER=openai_compatible requires EMBEDDING_API_KEY in .env"
-                )
+            raw_key = self.settings.embedding_api_key
+            if is_placeholder_api_key(raw_key):
+                raw_key = self.settings.llm_api_key
+            if is_placeholder_api_key(raw_key):
+                if is_keyless_local_base_url(self.settings.embedding_base_url):
+                    api_key = "EMPTY"
+                else:
+                    raise ValueError(
+                        "EMBEDDING_PROVIDER=openai_compatible requires EMBEDDING_API_KEY in .env "
+                        "(or a private/local intranet EMBEDDING_BASE_URL such as Ollama/vLLM)"
+                    )
+            else:
+                api_key = raw_key
             self._client = OpenAI(
                 api_key=api_key,
                 base_url=self.settings.embedding_base_url,
@@ -142,10 +161,18 @@ class LLMClient:
         self.settings = settings or get_settings()
         self._client: OpenAI | None = None
         if self.settings.llm_provider == "openai_compatible":
-            if not self.settings.llm_api_key or self.settings.llm_api_key == "your_api_key_here":
-                raise ValueError("LLM_PROVIDER=openai_compatible requires LLM_API_KEY in .env")
+            if is_placeholder_api_key(self.settings.llm_api_key):
+                if is_keyless_local_base_url(self.settings.llm_base_url):
+                    resolved_key = "EMPTY"
+                else:
+                    raise ValueError(
+                        "LLM_PROVIDER=openai_compatible requires LLM_API_KEY in .env "
+                        "(or a private/local intranet LLM_BASE_URL such as Ollama/vLLM)"
+                    )
+            else:
+                resolved_key = self.settings.llm_api_key
             self._client = OpenAI(
-                api_key=self.settings.llm_api_key,
+                api_key=resolved_key,
                 base_url=self.settings.llm_base_url,
                 timeout=self.settings.llm_timeout_seconds,
                 max_retries=self.settings.llm_max_retries,

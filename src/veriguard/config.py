@@ -1,8 +1,10 @@
 """Unified Pydantic configuration for VeriGuard-Agent."""
 
+from __future__ import annotations
+
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from dotenv import load_dotenv
 from pydantic import AliasChoices, Field
@@ -78,6 +80,10 @@ class Settings(BaseSettings):
     enable_embedding_jailbreak_matcher: bool = False
     enable_rag_l3_judge: bool = True  # Augment L3 LLM judge with top-K retrieved attack & benign exemplars
     jailbreak_corpus_paths: str = ""  # Optional comma-separated extra JSONL jailbreak/benign corpus paths
+    guard_fail_mode: Literal["local_fallback", "quarantine", "closed"] = Field(
+        default="local_fallback",
+        validation_alias=AliasChoices("GUARD_FAIL_MODE", "guard_fail_mode"),
+    )
     guard_block_threshold: float = 0.75
     guard_policy_path: str = str(PROJECT_ROOT / "policies" / "default_guard.yaml")
     relay_policy_path: str = str(PROJECT_ROOT / "policies" / "relay_isolation.yaml")
@@ -110,6 +116,96 @@ class Settings(BaseSettings):
     @property
     def jailbreak_corpus_dir(self) -> Path:
         return PROJECT_ROOT / "data" / "jailbreak_corpus"
+
+    @classmethod
+    def from_preset(
+        cls,
+        preset: Literal[
+            "offline",
+            "airgapped",
+            "deepseek",
+            "dashscope",
+            "siliconflow",
+            "intranet_ollama",
+            "intranet_vllm",
+        ],
+        **overrides: Any,
+    ) -> Settings:
+        """Build compliance-ready Settings for domestic APIs or air-gapped enterprise intranets (zero overseas calls)."""
+        key = preset.strip().lower()
+        base: dict[str, Any] = {
+            "onnx_auto_download": False,
+            "langfuse_enabled": False,
+            "embedding_provider": "local_tfidf_hash",
+            "rerank_provider": "local_lexical",
+            "enable_embedding_jailbreak_matcher": True,
+        }
+        if key in ("offline", "airgapped"):
+            base.update(
+                {
+                    "llm_provider": "offline_mock",
+                    "enable_l2_guard": False,
+                }
+            )
+        elif key == "deepseek":
+            base.update(
+                {
+                    "llm_provider": "openai_compatible",
+                    "llm_base_url": "https://api.deepseek.com/v1",
+                    "llm_api_key": os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("LLM_API_KEY", ""),
+                    "small_model": "deepseek-chat",
+                    "strong_model": "deepseek-chat",
+                    "enable_l2_guard": True,
+                }
+            )
+        elif key == "dashscope":
+            base.update(
+                {
+                    "llm_provider": "openai_compatible",
+                    "llm_base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "llm_api_key": os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("LLM_API_KEY", ""),
+                    "small_model": "qwen-plus",
+                    "strong_model": "qwen-max",
+                    "enable_l2_guard": True,
+                }
+            )
+        elif key == "siliconflow":
+            base.update(
+                {
+                    "llm_provider": "openai_compatible",
+                    "llm_base_url": "https://api.siliconflow.cn/v1",
+                    "llm_api_key": os.environ.get("SILICONFLOW_API_KEY") or os.environ.get("LLM_API_KEY", ""),
+                    "small_model": "Qwen/Qwen2.5-7B-Instruct",
+                    "strong_model": "deepseek-ai/DeepSeek-V3",
+                    "enable_l2_guard": True,
+                }
+            )
+        elif key == "intranet_ollama":
+            base.update(
+                {
+                    "llm_provider": "openai_compatible",
+                    "llm_base_url": "http://127.0.0.1:11434/v1",
+                    "llm_api_key": os.environ.get("QUARANTINE_API_KEY") or os.environ.get("LLM_API_KEY", ""),
+                    "small_model": "qwen2.5:7b",
+                    "strong_model": "qwen2.5:7b",
+                    "enable_l2_guard": True,
+                }
+            )
+        elif key == "intranet_vllm":
+            base.update(
+                {
+                    "llm_provider": "openai_compatible",
+                    "llm_base_url": "http://127.0.0.1:8000/v1",
+                    "llm_api_key": os.environ.get("LLM_API_KEY", ""),
+                    "small_model": "Qwen/Qwen2.5-7B-Instruct",
+                    "strong_model": "Qwen/Qwen2.5-7B-Instruct",
+                    "enable_l2_guard": True,
+                }
+            )
+        else:
+            raise ValueError(f"Unknown VeriGuard preset: {preset!r}")
+        base.update(overrides)
+        return cls(**base)
 
 
 def get_settings() -> Settings:

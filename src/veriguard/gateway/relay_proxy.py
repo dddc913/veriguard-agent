@@ -60,6 +60,7 @@ from veriguard.security.content_policy import (
 )
 from veriguard.security.engine import SecurityEngine
 from veriguard.security.rules import redact_sensitive
+from veriguard.security.ssrf import is_keyless_local_base_url, is_placeholder_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +133,7 @@ class RelayGateway:
                 enable_l3_llm=eff_l3,
                 corpus_paths=list(self.config.routing.corpus_paths) or None,
                 block_threshold=self.config.routing.block_threshold,
+                fail_mode=self.config.routing.fail_mode,
                 session_db_path=str(self.audit_store.db_path),
             )
         self.isolation = ContentIsolationEngine(config=self.config, security_engine=self.security)
@@ -291,17 +293,18 @@ class RelayGateway:
 
         base_url = channel.base_url.strip() or self.settings.llm_base_url.strip()
         if channel.provider == "env_or_sandbox":
-            if (
-                self.settings.llm_provider != "openai_compatible"
-                or not env_key
-                or env_key == "your_api_key_here"
-            ):
+            if self.settings.llm_provider != "openai_compatible" or not base_url:
+                return False, "", ""
+            if is_placeholder_api_key(env_key):
+                if is_keyless_local_base_url(base_url):
+                    return True, base_url, "EMPTY"
                 return False, "", ""
             return True, base_url, env_key
 
         if not base_url:
             return False, "", ""
-        return True, base_url, env_key or "veriguard-upstream"
+        resolved_key = "EMPTY" if is_placeholder_api_key(env_key) else env_key
+        return True, base_url, resolved_key
 
     def get_primary_default_model(self) -> str:
         ch = self._resolve_upstream_channel(IsolationLane.PRIMARY)

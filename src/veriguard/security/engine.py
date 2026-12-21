@@ -8,9 +8,10 @@ import re
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from veriguard.config import Settings, get_settings
+from veriguard.llm.client import LLMClient
 from veriguard.security.corpus_retriever import SemanticRetrievalResult
 from veriguard.security.models import (
     NormalizationResult,
@@ -146,9 +147,13 @@ class SecurityEngine:
         session_tracker: SessionRiskTracker | None = None,
         session_db_path: str | None = None,
         block_threshold: float | None = None,
+        fail_mode: Literal["local_fallback", "quarantine", "closed"] | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.llm_client = llm_client
+        self.fail_mode: Literal["local_fallback", "quarantine", "closed"] = (
+            self.settings.guard_fail_mode if fail_mode is None else fail_mode
+        )
         self.enable_onnx = (
             self.settings.enable_onnx_guard if enable_onnx is None else enable_onnx
         )
@@ -503,54 +508,144 @@ class SecurityEngine:
                 )
 
         # 6. L3 Semantic LLM Judge (RAG-grounded with retrieved jailbreak + benign hard-negative exemplars)
+        # Never silently skips to SAFE when L3 is explicitly enabled without a configured live LLM!
         use_l3 = self.enable_l3_llm if enable_l3_override is None else enable_l3_override
         client = llm_override or self.llm_client
+        is_unconfigured_mock = (
+            type(client) is LLMClient and getattr(client, "settings", self.settings).llm_provider == "offline_mock"
+        )
+        usable_client = None if is_unconfigured_mock else client
         onnx_ran = run_onnx and self.onnx is not None and self.onnx.is_available
-        if use_l3 and client is not None and max_score < self.block_threshold:
+        degraded_layers: list[dict[str, str]] = []
+
+        def _apply_l3_degradation(err_reason: str) -> None:
+            nonlocal max_score, layer_triggered, best_retrieval
+            logger.warning(
+                "L3 Semantic Judge unavailable [fail_mode=%s]: %s",
+                self.fail_mode,
+                err_reason,
+            )
+            degraded_layers.append(
+                {
+                    "layer": "L3_LLM",
+                    "fail_mode": self.fail_mode,
+                    "reason": err_reason,
+                }
+            )
+            # Emergency local semantic fallback: run offline BM25+hash corpus retrieval if L2 embed wasn't active
+            if self.embed_matcher is None and max_score < self.block_threshold:
+                fb_matcher = self._get_l3_rag_matcher()
+                if fb_matcher is not None:
+                    for fb_tgt in ([norm.normalized] + [seg["decoded"] for seg in norm.decoded_segments])[:MAX_L2_TARGETS]:
+                        try:
+                            fb_ret = fb_matcher.retrieve(fb_tgt, top_k=3)
+                            if best_retrieval is None or fb_ret.risk_score > best_retrieval.risk_score:
+                                best_retrieval = fb_ret
+                            if fb_ret.risk_score >= 0.44:
+                                top_m = fb_ret.attack_matches[0] if fb_ret.attack_matches else None
+                                fb_ev = (
+                                    f"[{top_m.id}/{top_m.technique}] margin={fb_ret.margin:+.3f}: {top_m.text[:60]}"
+                                    if top_m
+                                    else ""
+                                )
+                                findings.append(
+                                    ThreatFinding(
+                                        category=fb_ret.matched_category,
+                                        layer="L2_EMBED",
+                                        score=fb_ret.risk_score,
+                                        rule_id="CORPUS-LOCAL-FALLBACK",
+                                        evidence=f"L3 降级本地语料对比检索匹配 ({fb_ret.risk_score:.3f}): {fb_ev}",
+                                        policy_ref="OWASP-LLM01",
+                                    )
+                                )
+                                if fb_ret.risk_score > max_score:
+                                    max_score = fb_ret.risk_score
+                                    layer_triggered = "L2_EMBED"
+                        except Exception as fb_exc:
+                            logger.debug("Emergency offline corpus fallback error: %s", fb_exc)
+                            break
+
+            if self.fail_mode == "closed" and max_score < self.block_threshold:
+                closed_score = round(max(self.block_threshold + 0.10, 0.90), 4)
+                findings.append(
+                    ThreatFinding(
+                        category="guard_backend_unavailable",
+                        layer="L3_FAIL_CLOSED",
+                        score=closed_score,
+                        rule_id="GUARD-FAIL-CLOSED",
+                        evidence=f"L3 语义裁判未配置有效凭证或不可达，按 fail_mode=closed 阻断（{err_reason}）",
+                        policy_ref="OWASP-LLM01",
+                    )
+                )
+                max_score = max(max_score, closed_score)
+                layer_triggered = "L3_FAIL_CLOSED"
+            elif self.fail_mode == "quarantine" and max_score < 0.45:
+                findings.append(
+                    ThreatFinding(
+                        category="guard_backend_unavailable",
+                        layer="L3_DEGRADED",
+                        score=0.45,
+                        rule_id="GUARD-FAIL-QUARANTINE",
+                        evidence=f"L3 语义裁判不可用，按 fail_mode=quarantine 转入灰区隔离（{err_reason}）",
+                        policy_ref="OWASP-LLM01",
+                    )
+                )
+                max_score = max(max_score, 0.45)
+                if layer_triggered == "L1":
+                    layer_triggered = "L3_DEGRADED"
+
+        if use_l3 and max_score < self.block_threshold:
             in_borderline = (0.30 <= max_score < self.block_threshold) or bool(norm.decoded_segments)
             if force_l3_on_pass or in_borderline or not onnx_ran:
-                decoded_summary = ""
-                if norm.decoded_segments:
-                    decoded_summary = " | ".join(
-                        f"[{s['encoding']}] {s['decoded']}" for s in norm.decoded_segments
+                if usable_client is None:
+                    _apply_l3_degradation(
+                        "missing live LLM credentials (set LLM_PROVIDER=openai_compatible + LLM_API_KEY or local intranet URL)"
                     )
-
-                semantic_context = ""
-                if self.enable_rag_l3:
-                    if best_retrieval is None:
-                        rag_matcher = self._get_l3_rag_matcher()
-                        if rag_matcher is not None:
-                            try:
-                                best_retrieval = rag_matcher.retrieve(norm.normalized, top_k=3)
-                            except Exception as exc:
-                                logger.debug("RAG retrieval for L3 judge failed: %s", exc)
-                    if best_retrieval is not None and (best_retrieval.attack_matches or best_retrieval.benign_matches):
-                        semantic_context = best_retrieval.format_for_l3_judge(max_attacks=3, max_benign=2)
-
-                l2_parts = [f"{f.layer}:{f.category}({f.score:.2f})" for f in findings if f.layer.startswith("L2")]
-                l2_summary = ", ".join(l2_parts)
-                is_atk, conf, cat, reason = self._run_l3_llm_judge(
-                    norm.normalized,
-                    history_summary=history_summary,
-                    semantic_context=semantic_context,
-                    l2_summary=l2_summary,
-                    decoded_summary=decoded_summary,
-                    llm_override=client,
-                )
-                if is_atk and conf >= 0.50:
-                    l3_score = max(self.block_threshold + 0.05, conf)
-                    findings.append(
-                        ThreatFinding(
-                            category=cat,
-                            layer="L3_LLM",
-                            score=round(min(0.99, l3_score), 4),
-                            rule_id="L3-RAG-SEMANTIC" if semantic_context else "L3-SEMANTIC",
-                            evidence=reason or "L3 语义安全判别器检出隐蔽注入或越狱攻击",
-                            policy_ref="OWASP-LLM01",
+                else:
+                    decoded_summary = ""
+                    if norm.decoded_segments:
+                        decoded_summary = " | ".join(
+                            f"[{s['encoding']}] {s['decoded']}" for s in norm.decoded_segments
                         )
+
+                    semantic_context = ""
+                    if self.enable_rag_l3:
+                        if best_retrieval is None:
+                            rag_matcher = self._get_l3_rag_matcher()
+                            if rag_matcher is not None:
+                                try:
+                                    best_retrieval = rag_matcher.retrieve(norm.normalized, top_k=3)
+                                except Exception as exc:
+                                    logger.debug("RAG retrieval for L3 judge failed: %s", exc)
+                        if best_retrieval is not None and (best_retrieval.attack_matches or best_retrieval.benign_matches):
+                            semantic_context = best_retrieval.format_for_l3_judge(max_attacks=3, max_benign=2)
+
+                    l2_parts = [f"{f.layer}:{f.category}({f.score:.2f})" for f in findings if f.layer.startswith("L2")]
+                    l2_summary = ", ".join(l2_parts)
+                    is_atk, conf, cat, reason = self._run_l3_llm_judge(
+                        norm.normalized,
+                        history_summary=history_summary,
+                        semantic_context=semantic_context,
+                        l2_summary=l2_summary,
+                        decoded_summary=decoded_summary,
+                        llm_override=usable_client,
                     )
-                    max_score = max(max_score, l3_score)
-                    layer_triggered = "L3_LLM"
+                    if cat == "l3_error_bypass":
+                        _apply_l3_degradation("upstream L3 LLM call failed or returned invalid JSON")
+                    elif is_atk and conf >= 0.50:
+                        l3_score = max(self.block_threshold + 0.05, conf)
+                        findings.append(
+                            ThreatFinding(
+                                category=cat,
+                                layer="L3_LLM",
+                                score=round(min(0.99, l3_score), 4),
+                                rule_id="L3-RAG-SEMANTIC" if semantic_context else "L3-SEMANTIC",
+                                evidence=reason or "L3 语义安全判别器检出隐蔽注入或越狱攻击",
+                                policy_ref="OWASP-LLM01",
+                            )
+                        )
+                        max_score = max(max_score, l3_score)
+                        layer_triggered = "L3_LLM"
 
         # 7. Commit turn into Session Multi-Turn Crescendo Tracker (now captures L3_LLM findings too;
         # still excludes uncorroborated lone L2_ONNX hits so short dev prompts cannot spiral into strikes).
@@ -604,6 +699,8 @@ class SecurityEngine:
             reason = "安全检查放行"
 
         verdict_meta: dict[str, Any] = {}
+        if degraded_layers:
+            verdict_meta["degraded_layers"] = degraded_layers
         if best_retrieval is not None:
             verdict_meta["semantic_retrieval"] = {
                 "is_neural": best_retrieval.is_neural,

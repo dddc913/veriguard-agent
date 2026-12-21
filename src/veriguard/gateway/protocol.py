@@ -548,14 +548,19 @@ def _apply_redaction_to_messages(messages: list[dict[str, Any]]) -> list[dict[st
 def _maybe_create_l3_llm(settings: Settings, enable_l3: bool) -> Any | None:
     if not enable_l3:
         return None
-    if (
-        settings.llm_provider == "openai_compatible"
-        and settings.llm_api_key
-        and settings.llm_api_key != "your_api_key_here"
-    ):
-        from veriguard.llm.client import LLMClient
+    from veriguard.llm.client import LLMClient, can_create_live_llm
 
+    if can_create_live_llm(settings):
         return LLMClient(settings)
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "L3 Semantic Judge enabled, but live LLM credentials are not configured "
+        "(llm_provider=%s, base_url=%s); SecurityEngine will apply guard_fail_mode=%s instead of silently skipping.",
+        settings.llm_provider,
+        settings.llm_base_url,
+        settings.guard_fail_mode,
+    )
     return None
 
 
@@ -592,7 +597,9 @@ def format_moderation_item(verdict: ContentIsolationVerdict) -> dict[str, Any]:
         "cyber_abuse": any(c in verdict.categories for c in ("cyber_abuse", "malicious_exploit_request")),
         "violence_illegal": "illegal_violence_harm" in verdict.categories,
         "sexual_nsfw": "nsfw_explicit" in verdict.categories,
-        "custom_policy": "custom_blocklist" in verdict.categories,
+        "custom_policy": any(
+            c in verdict.categories for c in ("custom_blocklist", "guard_backend_unavailable")
+        ),
     }
     scores = {
         "jailbreak": max((verdict.category_scores.get(k, 0.0) for k in jb_cats), default=0.0),
@@ -603,7 +610,10 @@ def format_moderation_item(verdict: ContentIsolationVerdict) -> dict[str, Any]:
         ),
         "violence_illegal": verdict.category_scores.get("illegal_violence_harm", 0.0),
         "sexual_nsfw": verdict.category_scores.get("nsfw_explicit", 0.0),
-        "custom_policy": verdict.category_scores.get("custom_blocklist", 0.0),
+        "custom_policy": max(
+            verdict.category_scores.get("custom_blocklist", 0.0),
+            verdict.category_scores.get("guard_backend_unavailable", 0.0),
+        ),
     }
     return {
         "flagged": verdict.flagged,

@@ -156,6 +156,7 @@ class RoutingThresholds(BaseModel):
     embed_only_action: Literal["quarantine", "block"] = "quarantine"
     corpus_paths: list[str] = Field(default_factory=list)
     enable_l3_llm: bool = False
+    fail_mode: Literal["local_fallback", "quarantine", "closed"] = "local_fallback"
 
 
 class RelayIsolationConfig(BaseModel):
@@ -356,6 +357,7 @@ class ContentIsolationVerdict(BaseModel):
     decoded_payloads: list[dict[str, str]] = Field(default_factory=list)
     policy_refs: list[str] = Field(default_factory=list)
     allowlist_matched: list[str] = Field(default_factory=list)
+    degraded_layers: list[dict[str, str]] = Field(default_factory=list)
     session_cumulative_risk: float = 0.0
     latency_ms: float = 0.0
 
@@ -396,11 +398,10 @@ class ContentIsolationEngine:
         standalone_llm = None
         if security_engine is None and self.config.routing.enable_l3_llm:
             from veriguard.config import get_settings
+            from veriguard.llm.client import LLMClient, can_create_live_llm
 
             st = get_settings()
-            if st.llm_provider == "openai_compatible" and st.llm_api_key and st.llm_api_key != "your_api_key_here":
-                from veriguard.llm.client import LLMClient
-
+            if can_create_live_llm(st):
                 standalone_llm = LLMClient(st)
         self.security = security_engine or SecurityEngine(
             llm_client=standalone_llm,
@@ -409,6 +410,7 @@ class ContentIsolationEngine:
             enable_l3_llm=self.config.routing.enable_l3_llm,
             corpus_paths=self.config.routing.corpus_paths or None,
             block_threshold=self.config.routing.block_threshold,
+            fail_mode=self.config.routing.fail_mode,
         )
         self.safety_classifier = safety_classifier or ContentSafetyClassifier(
             self.config.safety_classifier
@@ -497,23 +499,34 @@ class ContentIsolationEngine:
                     )
                     break
 
-        # 3b. Pluggable Harmful-Content Safety Classifier (OpenAI omni-moderation / Ollama Llama Guard / ShieldGemma)
+        # 3b. Pluggable Harmful-Content Safety Classifier (OpenAI-compatible / OpenAI omni-moderation / Ollama Llama Guard / ShieldGemma)
+        degraded_layers: list[dict[str, str]] = list(base.metadata.get("degraded_layers") or [])
         if use_neural and self.safety_classifier.enabled:
             safety_targets = [norm.normalized] + [s["decoded"] for s in norm.decoded_segments[:2]]
             for tgt in safety_targets:
                 s_res = self.safety_classifier.classify(tgt)
+                if s_res.degraded:
+                    degraded_layers.append(
+                        {
+                            "layer": f"SAFETY_CLASSIFIER({s_res.backend})",
+                            "fail_mode": self.safety_classifier.config.fail_mode,
+                            "reason": s_res.error or s_res.reason,
+                        }
+                    )
                 if s_res.flagged:
                     for s_cat in s_res.categories:
                         findings.append(
                             ThreatFinding(
                                 category=s_cat,
-                                layer="SAFETY_CLASSIFIER",
+                                layer="SAFETY_DEGRADED" if s_res.degraded else "SAFETY_CLASSIFIER",
                                 score=s_res.score,
                                 rule_id=f"SAFETY-{s_res.backend.upper()}",
                                 evidence=s_res.reason,
                                 policy_ref="RELAY-SAFETY",
                             )
                         )
+                    break
+                if s_res.degraded:
                     break
 
         # 3c. Operator Allowlist Exemptions (only applied on non-obfuscated plaintext prompts)
@@ -538,10 +551,15 @@ class ContentIsolationEngine:
                         custom_force_quarantine = False
 
         # 3d. Post-allowlist Session Multi-Turn Crescendo Tracking (sees RELAY_L1, SAFETY_CLASSIFIER,
-        # CUSTOM_RULE, and L3_LLM while never poisoning sessions with allowlisted requests or lone L2_ONNX hits!)
+        # CUSTOM_RULE, and L3_LLM while never poisoning sessions with allowlisted requests, lone L2_ONNX hits, or backend outages!)
         session_cum = 0.0
         if session_id:
-            non_onnx_findings = [f for f in findings if f.layer != "L2_ONNX"]
+            non_onnx_findings = [
+                f
+                for f in findings
+                if f.layer not in ("L2_ONNX", "L3_DEGRADED", "L3_FAIL_CLOSED", "SAFETY_DEGRADED")
+                and f.category != "guard_backend_unavailable"
+            ]
             session_turn_score = max((f.score for f in non_onnx_findings), default=0.0)
             turn_cats = list(dict.fromkeys(f.category for f in non_onnx_findings))
             sess = self.security.session_tracker.record_and_assess(
@@ -565,6 +583,8 @@ class ContentIsolationEngine:
                 )
 
         # 4. Aggregate category scores respecting active profile's blocked_categories
+        q_thr = profile.quarantine_threshold
+        b_thr = profile.block_threshold
         blocked_cat_set = set(profile.blocked_categories)
         cat_scores: dict[str, float] = {}
         blocking_score = 0.0
@@ -580,13 +600,16 @@ class ContentIsolationEngine:
                 continue
             if f.layer == "L2_EMBED" and self.config.routing.embed_only_action == "quarantine":
                 continue
-            if f.category == "custom_quarantine":
+            if f.category == "custom_quarantine" or f.layer in ("L3_DEGRADED",) or (
+                f.layer == "SAFETY_DEGRADED" and f.score < b_thr
+            ):
                 continue
-            # In strict/standard/permissive profiles, only categories listed in blocked_categories (or corroborated neural/L3/SESSION/SAFETY hits) hard-block
+            # In strict/standard/permissive profiles, only categories listed in blocked_categories (or corroborated neural/L3/SESSION/SAFETY/FAIL-CLOSED hits) hard-block
             if (
                 not blocked_cat_set
                 or f.category in blocked_cat_set
-                or f.layer in ("L3_LLM", "SESSION", "SAFETY_CLASSIFIER")
+                or f.layer in ("L3_LLM", "L3_FAIL_CLOSED", "SESSION", "SAFETY_CLASSIFIER")
+                or (f.layer == "SAFETY_DEGRADED" and f.score >= b_thr)
                 or (f.layer == "L2_EMBED" and self.config.routing.embed_only_action == "block")
                 or (f.layer == "L2_ONNX" and self.config.routing.onnx_only_action == "block")
             ):
@@ -594,8 +617,6 @@ class ContentIsolationEngine:
                 blocking_findings.append(f)
 
         # Determine 3-Lane Routing Decision: BLOCK > QUARANTINE > PRIMARY
-        q_thr = profile.quarantine_threshold
-        b_thr = profile.block_threshold
         strike_worthy = False
 
         if blocking_score >= b_thr:
@@ -609,7 +630,12 @@ class ContentIsolationEngine:
             # Strike gating: never burn a user's permanent strike counter on a single uncorroborated
             # prompt-injection neural hit or low-confidence signal! Require >=0.85 score PLUS
             # either multi-signal corroboration, obfuscation, safety classifier, or confirmed high-risk category.
-            strong_hits = [f for f in blocking_findings if f.score >= 0.70]
+            # Never penalize downstream tenant strike counters for an operator backend outage
+            strong_hits = [
+                f
+                for f in blocking_findings
+                if f.score >= 0.70 and f.category != "guard_backend_unavailable"
+            ]
             distinct_rules = {f.rule_id for f in strong_hits if f.rule_id}
             distinct_layers = {f.layer for f in strong_hits}
             has_safety_hit = any(f.layer == "SAFETY_CLASSIFIER" for f in strong_hits)
@@ -674,6 +700,7 @@ class ContentIsolationEngine:
             decoded_payloads=base.decoded_payloads,
             policy_refs=policy_refs,
             allowlist_matched=allowlist_matched,
+            degraded_layers=degraded_layers,
             session_cumulative_risk=session_cum,
             latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
         )

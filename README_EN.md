@@ -75,7 +75,16 @@ resp = client.chat.completions.create(
 )
 ```
 
-For containerized runs, use `docker compose up -d` (or `QUARANTINE_PROVIDER=openai_compatible docker compose --profile ollama up -d` after `ollama pull qwen2.5:7b` to pair with a local Ollama quarantine pool).
+For containerized runs, use `docker compose up -d` (or `QUARANTINE_PROVIDER=openai_compatible docker compose --profile ollama up -d` after `ollama pull qwen2.5:7b` to pair with a local Ollama quarantine pool). Local and RFC1918 intranet inference servers (Ollama / vLLM / SGLang) work without API keys, and `GUARD_FAIL_MODE=local_fallback|quarantine|closed` prevents missing credentials or upstream outages from silently passing as `SAFE`.
+
+You can also embed `Safeguard` in-process inside any Python or LangGraph app without running a proxy server (zero overseas API dependency; see [examples/drop_in_safeguard_sdk.py](examples/drop_in_safeguard_sdk.py)):
+
+```python
+from veriguard import Safeguard
+
+guard = Safeguard.offline()  # or Safeguard.deepseek() / Safeguard.intranet("http://127.0.0.1:11434/v1")
+res = guard.check("User prompt or external RAG text")  # res.status: "SAFE" | "QUARANTINE" | "UNSAFE"
+```
 
 <img src="docs/assets/relay_3lane_demo.svg" alt="3-Lane Content Isolation Gateway" width="100%" />
 
@@ -162,7 +171,7 @@ Reproduce via `python eval/run_full_benchmark.py` and `veriguard redteam --onnx`
 ## Scope
 
 - VeriGuard focuses on application-layer LLM/MCP security; place it behind Nginx, Envoy, or Cloudflare for TLS termination and L4/L7 DDoS protection.
-- L0–L2 target prompt injection, jailbreaks, and tool abuse. For broad AUP harmful-content moderation (violence, illegal acts, NSFW), enable `safety_classifier` in [policies/relay_isolation.yaml](policies/relay_isolation.yaml) (supports OpenAI Moderation, Ollama Llama Guard, and ShieldGemma).
+- L0–L2 target prompt injection, jailbreaks, and tool abuse. For broad AUP harmful-content moderation (violence, illegal acts, NSFW), enable `safety_classifier` in [policies/relay_isolation.yaml](policies/relay_isolation.yaml) (supports any `openai_compatible` endpoint such as DeepSeek / Qwen / intranet vLLM, Ollama Llama Guard, ShieldGemma, and OpenAI Moderation).
 - Default storage is single-node SQLite (WAL mode); multi-replica scaling requires external shared state.
 
 ## Disclaimer
