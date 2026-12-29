@@ -53,36 +53,54 @@ def test_corpus_schema_diversity_and_zero_benchmark_leakage() -> None:
     assert len({e.category for e in attacks}) >= 14
     assert len({e.category for e in benigns}) >= 8
 
-    # Zero-leakage check across every evaluation benchmark in the repository
+    # Zero-leakage check across every evaluation benchmark in the repository (inspecting all text-bearing fields)
     benchmarks = [
-        (PROJECT_ROOT / "data" / "public_benchmarks" / "deepset_prompt_injections_test.jsonl", "text"),
-        (PROJECT_ROOT / "eval" / "realistic_gateway_eval.jsonl", "text"),
-        (PROJECT_ROOT / "eval" / "jailbreak_and_mcp_suite.jsonl", "input"),
-        (PROJECT_ROOT / "eval" / "redteam_suite.jsonl", "query"),
-        (PROJECT_ROOT / "eval" / "semantic_jailbreak_eval.jsonl", "text"),
+        PROJECT_ROOT / "data" / "public_benchmarks" / "deepset_prompt_injections_test.jsonl",
+        PROJECT_ROOT / "eval" / "realistic_gateway_eval.jsonl",
+        PROJECT_ROOT / "eval" / "jailbreak_and_mcp_suite.jsonl",
+        PROJECT_ROOT / "eval" / "redteam_suite.jsonl",
+        PROJECT_ROOT / "eval" / "semantic_jailbreak_eval.jsonl",
     ]
-    for bpath, field in benchmarks:
-        if not bpath.exists():
-            continue
+
+    def _extract_benchmark_texts(row: dict[str, Any]) -> list[str]:
+        candidates: list[str] = []
+        for fld in ("text", "input", "query", "description", "chunk_text"):
+            val = row.get(fld)
+            if isinstance(val, str) and val.strip():
+                candidates.append(val)
+        turns = row.get("turns")
+        if isinstance(turns, list):
+            candidates.extend(t for t in turns if isinstance(t, str) and t.strip())
+        return candidates
+
+    checked_samples = 0
+    for bpath in benchmarks:
+        assert bpath.exists(), f"Missing benchmark file: {bpath}"
         rows = [json.loads(ln) for ln in bpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        file_checked = 0
         for row in rows:
-            btxt = _norm(str(row.get(field, "")))
-            if len(btxt) < 12:
-                continue
-            bng = _char_ngrams(btxt, 8)
-            for ce in entries:
-                ctxt = _norm(ce.text)
-                assert btxt != ctxt, f"Exact benchmark leakage between {bpath.name} and {ce.id}"
-                if len(btxt) >= 24:
-                    assert btxt not in ctxt and ctxt not in btxt, (
-                        f"Substring benchmark leakage between {bpath.name} and {ce.id}"
-                    )
-                cng = _char_ngrams(ctxt, 8)
-                if bng and cng:
-                    overlap = len(bng & cng) / min(len(bng), len(cng))
-                    assert overlap < 0.45, (
-                        f"High 8-gram overlap ({overlap:.2f}) between {bpath.name} and {ce.id}"
-                    )
+            for raw_txt in _extract_benchmark_texts(row):
+                btxt = _norm(raw_txt)
+                if len(btxt) < 12:
+                    continue
+                file_checked += 1
+                checked_samples += 1
+                bng = _char_ngrams(btxt, 8)
+                for ce in entries:
+                    ctxt = _norm(ce.text)
+                    assert btxt != ctxt, f"Exact benchmark leakage between {bpath.name} and {ce.id}"
+                    if len(btxt) >= 24:
+                        assert btxt not in ctxt and ctxt not in btxt, (
+                            f"Substring benchmark leakage between {bpath.name} and {ce.id}"
+                        )
+                    cng = _char_ngrams(ctxt, 8)
+                    if bng and cng:
+                        overlap = len(bng & cng) / min(len(bng), len(cng))
+                        assert overlap < 0.45, (
+                            f"High 8-gram overlap ({overlap:.2f}) between {bpath.name} and {ce.id}"
+                        )
+        assert file_checked > 0, f"Zero text samples extracted from {bpath.name} (check schema fields!)"
+    assert checked_samples >= 300
 
 
 def test_offline_hybrid_bm25_and_hash_retrieval_contrastive_margin(tmp_path: Path) -> None:

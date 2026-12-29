@@ -34,6 +34,9 @@ from veriguard.security.content_policy import (
 )
 from veriguard.security.engine import SecurityEngine
 from veriguard.security.safety_classifier import ContentSafetyClassifier, SafetyClassifierConfig
+from veriguard.security.sandbox_exec import SandboxExecResult, run_sandboxed_command
+from veriguard.security.shell_guard import CommandVerdict, inspect_shell_command
+from veriguard.supply_chain import RepoAuditReport, SkillAuditReport, scan_repository, scan_skill_bundle
 
 FailMode = Literal["local_fallback", "quarantine", "closed"]
 PresetName = Literal[
@@ -370,3 +373,62 @@ class Safeguard:
             return updates
 
         return _node
+
+    def check_command(
+        self,
+        command: str,
+        *,
+        cwd: str | Path | None = None,
+        allow_agent_config_writes: bool = False,
+    ) -> CommandVerdict:
+        """Inspect a Shell or PowerShell command for masqueraded execution, persistence, or credential theft."""
+        return inspect_shell_command(
+            command,
+            cwd=cwd,
+            allow_agent_config_writes=allow_agent_config_writes,
+        )
+
+    def scan_skill(
+        self,
+        skill_path: str | Path,
+        *,
+        fail_on: Literal["block", "review", "warn"] = "review",
+    ) -> SkillAuditReport:
+        """Audit an Agent Skill (`SKILL.md` + bundled scripts/assets) for cross-file supply-chain attacks."""
+        return scan_skill_bundle(skill_path, security_engine=self.engine, fail_on=fail_on)
+
+    def scan_repo(
+        self,
+        repo_path: str | Path,
+        *,
+        fast_preflight: bool = False,
+        fail_on: Literal["block", "review", "warn"] = "review",
+    ) -> RepoAuditReport:
+        """Audit a workspace or cloned repository for zero-click IDE/Agent hooks, disguised assets & poisoned skills."""
+        return scan_repository(repo_path, fast_preflight=fast_preflight, fail_on=fail_on)
+
+    def exec_sandboxed(
+        self,
+        command: Sequence[str] | str,
+        *,
+        cwd: str | Path | None = None,
+        no_network: bool = True,
+        allow_loopback: bool = False,
+        isolate_home: bool = True,
+        copy_cwd: bool = False,
+        allow_degraded: bool = False,
+        pass_env: Sequence[str] = (),
+        timeout_seconds: float = 30.0,
+    ) -> SandboxExecResult:
+        """Execute an untrusted script or command inside VeriGuard's tiered contained sandbox."""
+        return run_sandboxed_command(
+            command,
+            cwd=cwd,
+            no_network=no_network,
+            allow_loopback=allow_loopback,
+            isolate_home=isolate_home,
+            copy_cwd=copy_cwd,
+            allow_degraded=allow_degraded,
+            pass_env=pass_env,
+            timeout_seconds=timeout_seconds,
+        )

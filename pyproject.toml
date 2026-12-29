@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "veriguard-agent"
 version = "3.1.0"
-description = "Zero-Trust MCP Security Firewall (stdio & Streamable HTTP) and 3-Lane LLM Gateway Content Safety Proxy"
+description = "Pre-Open AI Coding-Agent Supply-Chain Scanner, Native Host Hook Firewall, Zero-Trust MCP Proxy, and 3-Lane LLM Safety Gateway"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -88,6 +88,7 @@ include = ["veriguard*"]
 
 [tool.setuptools.package-data]
 "veriguard.api" = ["static/*"]
+"veriguard.resources" = ["policies/*.yaml", "jailbreak_corpus/*.jsonl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

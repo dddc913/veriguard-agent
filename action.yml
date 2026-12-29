@@ -1,0 +1,67 @@
+name: "VeriGuard Agent Supply-Chain & Config Audit"
+description: "Scan repositories for zero-click IDE tasks, malicious coding-agent hooks/rules, MCP server configs, asset masquerading, and poisoned SKILL.md bundles."
+author: "dddc913"
+
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Repository or skill directory path to audit"
+    required: false
+    default: "."
+  fail-on:
+    description: "Failure threshold: 'block' (P0 confirmed malware, recommended for CI), 'review' (P0+P1), or 'warn' (P0+P1+P2)"
+    required: false
+    default: "block"
+  sarif-output:
+    description: "Optional path to write SARIF 2.1.0 report for GitHub Code Scanning (e.g. veriguard.sarif)"
+    required: false
+    default: "veriguard.sarif"
+  python-version:
+    description: "Python version used to run VeriGuard"
+    required: false
+    default: "3.12"
+
+outputs:
+  sarif-file:
+    description: "Path to the generated SARIF 2.1.0 report file"
+    value: ${{ inputs.sarif-output }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install VeriGuard (lean core, zero PyTorch)
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        if [ -f "${{ github.action_path }}/pyproject.toml" ]; then
+          python -m pip install "${{ github.action_path }}"
+        else
+          python -m pip install veriguard-agent
+        fi
+
+    - name: Run VeriGuard Supply-Chain Audit
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_SARIF: ${{ inputs.sarif-output }}
+      run: |
+        set -euo pipefail
+        if [ -n "${INPUT_SARIF}" ]; then
+          set +e
+          veriguard scan-repo "${INPUT_PATH}" --fail-on "${INPUT_FAIL_ON}" --format sarif -o "${INPUT_SARIF}"
+          STATUS=$?
+          set -e
+          veriguard scan-repo "${INPUT_PATH}" --fail-on "${INPUT_FAIL_ON}"
+          exit ${STATUS}
+        else
+          veriguard scan-repo "${INPUT_PATH}" --fail-on "${INPUT_FAIL_ON}"
+        fi

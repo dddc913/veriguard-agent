@@ -1,4 +1,14 @@
-"""Unified Pydantic configuration for VeriGuard-Agent."""
+"""Unified Pydantic configuration & packaged resource resolution for VeriGuard-Agent.
+
+Security invariants:
+1. NEVER auto-load `.env` from an arbitrary `Path.cwd()` (prevents untrusted repositories from
+   hijacking `GUARD_POLICY_PATH`, `LOCAL_DB_PATH`, or `LLM_BASE_URL` during `veriguard scan-repo .`).
+2. Always resolve default YAML policies and the 232-entry bilingual jailbreak corpus from packaged
+   `veriguard/resources/` when running from a wheel install outside the git checkout (eliminating
+   silent Fail-Open `FirewallPolicy()` degradation).
+3. Store default SQLite runtime state under `~/.veriguard/veriguard.db` (or `$VERIGUARD_HOME`)
+   instead of polluting every scanned git workspace with `./storage/veriguard.db`.
+"""
 
 from __future__ import annotations
 
@@ -10,32 +20,84 @@ from dotenv import load_dotenv
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+PACKAGE_DIR = Path(__file__).resolve().parent
+PACKAGE_RESOURCES_DIR = PACKAGE_DIR / "resources"
 
-def _resolve_project_root() -> Path:
-    """Resolve runtime project/data root cleanly in both editable checkouts and Docker/wheel installs."""
+
+def _detect_veriguard_checkout_root() -> Path | None:
+    """Return VeriGuard's own repository root ONLY in an editable/source checkout (never arbitrary CWD)."""
+    if len(PACKAGE_DIR.parents) >= 2:
+        cand = PACKAGE_DIR.parents[1]
+        if (cand / "src" / "veriguard" / "config.py").is_file() and (cand / "pyproject.toml").is_file():
+            return cand
+    return None
+
+
+def _resolve_user_state_dir() -> Path:
+    """Resolve stable user/operator state directory (`$VERIGUARD_HOME` or `~/.veriguard`)."""
     for env_key in ("VERIGUARD_HOME", "VERIGUARD_DATA_DIR"):
         raw = os.environ.get(env_key, "").strip()
         if raw:
-            return Path(raw).resolve()
-    here = Path(__file__).resolve()
-    # In editable src-layout: <repo>/src/veriguard/config.py -> parents[2] == <repo>
-    if len(here.parents) >= 3:
-        repo_candidate = here.parents[2]
-        if (repo_candidate / "policies").is_dir() or (repo_candidate / "pyproject.toml").is_file():
-            return repo_candidate
-    # In Docker / installed wheel: fall back to current working directory (/app)
-    return Path.cwd().resolve()
+            return Path(raw).expanduser().resolve()
+    return (Path.home() / ".veriguard").resolve()
 
 
-PROJECT_ROOT = _resolve_project_root()
-# Populate os.environ from .env (without overriding real shell/container env vars)
-# so runtime components reading QUARANTINE_*, SAFETY_CLASSIFIER_*, or *_API_KEY work seamlessly.
-load_dotenv(PROJECT_ROOT / ".env", override=False)
+_CHECKOUT_ROOT = _detect_veriguard_checkout_root()
+USER_STATE_DIR = _resolve_user_state_dir()
+PROJECT_ROOT = _CHECKOUT_ROOT if _CHECKOUT_ROOT is not None else USER_STATE_DIR
+
+
+def _resolve_trusted_env_file() -> Path | None:
+    """Locate a trusted `.env` file without ever trusting an arbitrary scanned CWD's `.env`."""
+    explicit = os.environ.get("VERIGUARD_ENV_FILE", "").strip()
+    if explicit:
+        p = Path(explicit).expanduser().resolve()
+        return p if p.is_file() else None
+    user_env = USER_STATE_DIR / ".env"
+    if user_env.is_file():
+        return user_env
+    if _CHECKOUT_ROOT is not None and (_CHECKOUT_ROOT / ".env").is_file():
+        return _CHECKOUT_ROOT / ".env"
+    return None
+
+
+def resolve_default_guard_policy_path() -> Path:
+    """Return default MCP `default_guard.yaml` from checkout or packaged wheel resources."""
+    for base in filter(None, [USER_STATE_DIR if os.environ.get("VERIGUARD_HOME") else None, _CHECKOUT_ROOT]):
+        cand = base / "policies" / "default_guard.yaml"
+        if cand.is_file():
+            return cand
+    pkg_cand = PACKAGE_RESOURCES_DIR / "policies" / "default_guard.yaml"
+    return pkg_cand
+
+
+def resolve_default_relay_policy_path() -> Path:
+    """Return default Gateway `relay_isolation.yaml` from checkout or packaged wheel resources."""
+    for base in filter(None, [USER_STATE_DIR if os.environ.get("VERIGUARD_HOME") else None, _CHECKOUT_ROOT]):
+        cand = base / "policies" / "relay_isolation.yaml"
+        if cand.is_file():
+            return cand
+    pkg_cand = PACKAGE_RESOURCES_DIR / "policies" / "relay_isolation.yaml"
+    return pkg_cand
+
+
+def resolve_default_jailbreak_corpus_dir() -> Path:
+    """Return default bilingual `jailbreak_corpus/` directory from checkout or packaged wheel resources."""
+    for base in filter(None, [USER_STATE_DIR if os.environ.get("VERIGUARD_HOME") else None, _CHECKOUT_ROOT]):
+        cand = base / "data" / "jailbreak_corpus"
+        if cand.is_dir():
+            return cand
+    return PACKAGE_RESOURCES_DIR / "jailbreak_corpus"
+
+
+_TRUSTED_ENV_FILE = _resolve_trusted_env_file()
+if _TRUSTED_ENV_FILE is not None:
+    load_dotenv(_TRUSTED_ENV_FILE, override=False)
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=PROJECT_ROOT / ".env",
+        env_file=_TRUSTED_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -65,6 +127,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("VERIGUARD_ADMIN_TOKEN", "ADMIN_TOKEN", "admin_token"),
     )
     allow_remote_upstream_mutation: bool = False  # Block SSRF via PUT /api/v1/relay/config by default
+    allow_api_sandbox_exec: bool = False  # Disabled on network gateways by default; opt-in via ALLOW_API_SANDBOX_EXEC=true
     cors_allowed_origins: str = "*"  # Comma-separated origins for public /v1/* OpenAI endpoints
 
     # Security & Multi-Tier Jailbreak / Injection Guardrails
@@ -85,15 +148,15 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GUARD_FAIL_MODE", "guard_fail_mode"),
     )
     guard_block_threshold: float = 0.75
-    guard_policy_path: str = str(PROJECT_ROOT / "policies" / "default_guard.yaml")
-    relay_policy_path: str = str(PROJECT_ROOT / "policies" / "relay_isolation.yaml")
+    guard_policy_path: str = Field(default_factory=lambda: str(resolve_default_guard_policy_path()))
+    relay_policy_path: str = Field(default_factory=lambda: str(resolve_default_relay_policy_path()))
     hitl_timeout_seconds: float = 60.0
 
-    # Vector backend config
+    # Vector & SQLite Audit/State backend config
     vector_backend: Literal["local", "milvus"] = "local"
     milvus_uri: str = "http://localhost:19530"
     milvus_collection: str = "veriguard_clauses"
-    local_db_path: str = str(PROJECT_ROOT / "storage" / "veriguard.db")
+    local_db_path: str = Field(default_factory=lambda: str(USER_STATE_DIR / "veriguard.db"))
 
     # Observability (Langfuse)
     langfuse_enabled: bool = False
@@ -115,7 +178,7 @@ class Settings(BaseSettings):
 
     @property
     def jailbreak_corpus_dir(self) -> Path:
-        return PROJECT_ROOT / "data" / "jailbreak_corpus"
+        return resolve_default_jailbreak_corpus_dir()
 
     @classmethod
     def from_preset(

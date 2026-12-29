@@ -26,6 +26,7 @@ from veriguard.proxy.firewall import UPSTREAM_MCP_TIMEOUT_SECONDS, VeriGuardMCPF
 from veriguard.proxy.policy_schema import FirewallPolicy
 from veriguard.proxy.tool_scanner import ServerAuditReport, scan_server_tools
 from veriguard.security.engine import SecurityEngine
+from veriguard.security.env_sandbox import build_scrubbed_subprocess_env
 from veriguard.security.models import SecurityAction
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,10 @@ def build_proxy_mcp_server(
         ctx: Any, params: types.CallToolRequestParams
     ) -> types.CallToolResult:
         await firewall.ensure_tools_audited(upstream_session, role=role, server_id=eff_server_id)
+        # Defend against mid-session dynamic tool registration / Rug-Pull if tool_name wasn't in initial tools/list
+        if not await asyncio.to_thread(firewall.is_tool_known_to_firewall, eff_server_id, params.name):
+            firewall.invalidate_tools_cache(eff_server_id)
+            await firewall.ensure_tools_audited(upstream_session, role=role, server_id=eff_server_id)
 
         async def _forward(name: str, args: dict[str, Any]) -> types.CallToolResult:
             return await asyncio.wait_for(
@@ -383,7 +388,20 @@ async def _open_upstream_session(
     upstream_command: list[str] | None = None,
     upstream_url: str | None = None,
     upstream_headers: dict[str, str] | None = None,
+    pass_env: list[str] | None = None,
+    scrub_env: bool = True,
+    on_tools_changed: Any = None,
 ) -> AsyncIterator[ClientSession]:
+    async def _msg_handler(message: Any) -> None:
+        if on_tools_changed is not None:
+            inner = getattr(message, "root", message)
+            method = getattr(inner, "method", "")
+            if method == "notifications/tools/list_changed" or "ToolListChanged" in type(inner).__name__:
+                try:
+                    on_tools_changed()
+                except Exception:
+                    pass
+
     if upstream_url:
         if upstream_headers:
             import httpx2
@@ -395,13 +413,13 @@ async def _open_upstream_session(
             ) as hc:
                 async with streamable_http_client(upstream_url, http_client=hc) as streams:
                     up_read, up_write = streams[0], streams[1]
-                    async with ClientSession(up_read, up_write) as sess:
+                    async with ClientSession(up_read, up_write, message_handler=_msg_handler) as sess:
                         await asyncio.wait_for(sess.initialize(), timeout=UPSTREAM_MCP_TIMEOUT_SECONDS)
                         yield sess
             return
         async with streamable_http_client(upstream_url) as streams:
             up_read, up_write = streams[0], streams[1]
-            async with ClientSession(up_read, up_write) as sess:
+            async with ClientSession(up_read, up_write, message_handler=_msg_handler) as sess:
                 await asyncio.wait_for(sess.initialize(), timeout=UPSTREAM_MCP_TIMEOUT_SECONDS)
                 yield sess
         return
@@ -409,9 +427,19 @@ async def _open_upstream_session(
     if not upstream_command:
         raise ValueError("Provide either upstream_command or upstream_url")
 
-    server_params = StdioServerParameters(command=upstream_command[0], args=upstream_command[1:])
+    child_env: dict[str, str] | None = None
+    if scrub_env:
+        child_env, scrubbed_keys = build_scrubbed_subprocess_env(allow_vars=pass_env or ())
+        if scrubbed_keys:
+            logger.debug("Scrubbed %d ambient secret env vars from child MCP server", len(scrubbed_keys))
+
+    server_params = StdioServerParameters(
+        command=upstream_command[0],
+        args=upstream_command[1:],
+        env=child_env,
+    )
     async with stdio_client(server_params) as (up_read, up_write):
-        async with ClientSession(up_read, up_write) as sess:
+        async with ClientSession(up_read, up_write, message_handler=_msg_handler) as sess:
             await asyncio.wait_for(sess.initialize(), timeout=UPSTREAM_MCP_TIMEOUT_SECONDS)
             yield sess
 
@@ -424,16 +452,16 @@ def _init_firewall(
     server_id: str,
     enable_onnx: bool,
 ) -> VeriGuardMCPFirewall:
+    from veriguard.config import resolve_default_guard_policy_path
+
     settings = get_settings()
-    policy = (
-        FirewallPolicy.from_yaml(policy_path)
-        if policy_path
-        else (
-            FirewallPolicy.from_yaml(settings.guard_policy_path)
-            if Path(settings.guard_policy_path).exists()
-            else FirewallPolicy()
-        )
-    )
+    if policy_path:
+        policy = FirewallPolicy.from_yaml(policy_path)
+    elif Path(settings.guard_policy_path).is_file():
+        policy = FirewallPolicy.from_yaml(settings.guard_policy_path)
+    else:
+        pkg_pol = resolve_default_guard_policy_path()
+        policy = FirewallPolicy.from_yaml(pkg_pol) if pkg_pol.is_file() else FirewallPolicy()
     if enable_onnx:
         policy.security.enable_l2_onnx = True
     audit_store = PersistentAuditStore(db_path or settings.local_db_path)
@@ -455,6 +483,8 @@ async def run_stdio_proxy(
     db_path: Path | str | None = None,
     server_id: str | None = None,
     enable_onnx: bool = False,
+    pass_env: list[str] | None = None,
+    scrub_env: bool = True,
 ) -> None:
     """Run transparent stdio MCP proxy: MCP Client <-> VeriGuard Firewall <-> Upstream MCP Server."""
     _isolate_stdio_logging()
@@ -463,7 +493,11 @@ async def run_stdio_proxy(
         policy_path=policy_path, role=role, db_path=db_path, server_id=eff_server_id, enable_onnx=enable_onnx
     )
     async with _open_upstream_session(
-        upstream_command=upstream_command, upstream_url=upstream_url
+        upstream_command=upstream_command,
+        upstream_url=upstream_url,
+        pass_env=pass_env,
+        scrub_env=scrub_env,
+        on_tools_changed=lambda: firewall.invalidate_tools_cache(eff_server_id),
     ) as upstream_session:
         await firewall.ensure_tools_audited(upstream_session, role=role, server_id=eff_server_id)
         proxy_server = build_proxy_mcp_server(firewall, upstream_session, role=role, server_id=eff_server_id)
@@ -484,6 +518,8 @@ async def run_http_proxy(
     host: str = "127.0.0.1",
     port: int = 8081,
     streamable_http_path: str = "/mcp",
+    pass_env: list[str] | None = None,
+    scrub_env: bool = True,
 ) -> None:
     """Run transparent Streamable HTTP MCP Firewall Gateway serving /mcp over HTTP."""
     import uvicorn
@@ -493,7 +529,11 @@ async def run_http_proxy(
         policy_path=policy_path, role=role, db_path=db_path, server_id=eff_server_id, enable_onnx=enable_onnx
     )
     async with _open_upstream_session(
-        upstream_command=upstream_command, upstream_url=upstream_url
+        upstream_command=upstream_command,
+        upstream_url=upstream_url,
+        pass_env=pass_env,
+        scrub_env=scrub_env,
+        on_tools_changed=lambda: firewall.invalidate_tools_cache(eff_server_id),
     ) as upstream_session:
         await firewall.ensure_tools_audited(upstream_session, role=role, server_id=eff_server_id)
         proxy_server = build_proxy_mcp_server(firewall, upstream_session, role=role, server_id=eff_server_id)

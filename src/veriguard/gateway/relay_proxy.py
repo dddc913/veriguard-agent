@@ -35,7 +35,9 @@ from veriguard.gateway.protocol import (
     _openai_error,
     _StreamingDlpRedactor,
     build_openai_sandbox_completion,
+    estimate_extra_prompt_tokens,
     extract_prompt_text_from_messages,
+    extract_untrusted_tool_outputs,
     format_moderation_item,
     inspect_trailing_assistant_prefill,
     stream_anthropic_sandbox_response,
@@ -94,9 +96,15 @@ class RelayGateway:
         self.settings = settings or get_settings()
         if config is None:
             p = Path(self.settings.relay_policy_path)
-            self.config = (
-                RelayIsolationConfig.from_yaml(p) if p.exists() else RelayIsolationConfig()
-            )
+            if p.is_file():
+                self.config = RelayIsolationConfig.from_yaml(p)
+            else:
+                from veriguard.config import resolve_default_relay_policy_path
+
+                pkg_p = resolve_default_relay_policy_path()
+                self.config = (
+                    RelayIsolationConfig.from_yaml(pkg_p) if pkg_p.is_file() else RelayIsolationConfig()
+                )
         else:
             self.config = config
 
@@ -581,6 +589,23 @@ class RelayGateway:
 
         return key_rec, profile_name, None
 
+    def _resolve_session_id(
+        self,
+        *,
+        key_rec: RelayKeyRecord | None,
+        client_ip: str,
+        payload: dict[str, Any],
+    ) -> str:
+        base = f"relay:{key_rec.key_id}" if key_rec else f"relay:anon:{client_ip}"
+        if self.config.trust_client_user_id:
+            raw_user = payload.get("user")
+            if not raw_user and isinstance(payload.get("metadata"), dict):
+                raw_user = payload["metadata"].get("user_id")
+            if isinstance(raw_user, str) and raw_user.strip():
+                uhash = hashlib.sha256(raw_user.strip().encode("utf-8")).hexdigest()[:16]
+                return f"{base}:u:{uhash}"
+        return base
+
     async def _evaluate_chat_payload(
         self,
         *,
@@ -593,6 +618,7 @@ class RelayGateway:
         latest_user, joined_non_system, compact_non_system, system_text, tool_schema_text = (
             extract_prompt_text_from_messages(messages, payload)
         )
+        untrusted_tool_outputs, _ = extract_untrusted_tool_outputs(messages)
         joined_all = " ".join(p for p in (system_text, joined_non_system) if p)
         primary_target = latest_user or joined_non_system
 
@@ -683,6 +709,57 @@ class RelayGateway:
             )
             if _is_stricter(tool_v, verdict):
                 verdict = tool_v
+
+        # Dedicated EGRESS-direction audit on untrusted `role=tool` / `tool_result` blocks so indirect
+        # prompt injections (MCP-POISON-01, EXFIL-MDIMG-01, XML breakouts) are caught without history dilution
+        # and WITHOUT burning permanent strikes on developers reading poisoned external pages/issues.
+        if not verdict.blocked and untrusted_tool_outputs:
+            prof = self.config.get_profile(profile_name)
+            for tool_lbl, tool_txt in untrusted_tool_outputs[:64]:
+                eg_v = await asyncio.to_thread(
+                    self.security.inspect_egress,
+                    tool_txt,
+                    tool_name=tool_lbl,
+                    mode="block",
+                    redact_dlp=False,
+                )
+                if eg_v.risk_score >= prof.quarantine_threshold and eg_v.categories:
+                    eg_cats = list(eg_v.categories)
+                    should_block_tool = eg_v.risk_score >= prof.block_threshold and (
+                        not prof.blocked_categories
+                        or any(c in prof.blocked_categories for c in eg_cats)
+                    )
+                    eg_lane = IsolationLane.BLOCK if should_block_tool else IsolationLane.QUARANTINE
+                    if (_lane_rank[eg_lane], eg_v.risk_score) > (
+                        _lane_rank[verdict.lane],
+                        verdict.risk_score,
+                    ):
+                        merged_cats = list(dict.fromkeys([*verdict.categories, *eg_cats]))
+                        cat_scores = dict(verdict.category_scores)
+                        for c in eg_cats:
+                            cat_scores[c] = max(cat_scores.get(c, 0.0), eg_v.risk_score)
+                        verdict = verdict.model_copy(
+                            update={
+                                "lane": eg_lane,
+                                "flagged": True,
+                                "blocked": should_block_tool,
+                                "quarantined": eg_lane == IsolationLane.QUARANTINE,
+                                "strike_worthy": False,
+                                "risk_score": round(max(verdict.risk_score, eg_v.risk_score), 4),
+                                "categories": merged_cats,
+                                "category_scores": cat_scores,
+                                "layer_triggered": f"TOOL_RESULT_{eg_v.layer_triggered}",
+                                "reason": (
+                                    f"检测到不可信工具返回块 '{tool_lbl}' 携带间接提示词注入"
+                                    f"（{', '.join(eg_cats)}，风险分 {eg_v.risk_score:.2f}，不计用户违规扣分）"
+                                ),
+                                "policy_refs": list(
+                                    dict.fromkeys([*verdict.policy_refs, *eg_v.policy_refs, "OWASP-MCP03"])
+                                ),
+                            }
+                        )
+                        if verdict.blocked:
+                            break
 
         # Structural check for trailing `assistant` prefill / NoAss / CoT-prefill hijacking
         if not verdict.blocked:
@@ -886,7 +963,7 @@ class RelayGateway:
         key_id = key_rec.key_id if key_rec else "anonymous"
         key_label = key_rec.label if key_rec else "anonymous"
         client_ip = request.client.host if request.client else "local"
-        sess_id = f"relay:{key_id}" if key_rec else f"relay:anon:{client_ip}"
+        sess_id = self._resolve_session_id(key_rec=key_rec, client_ip=client_ip, payload=payload)
         is_shadow = self._is_shadow_mode(key_rec)
         mode_lbl = "shadow" if is_shadow else "enforce"
 
@@ -931,7 +1008,8 @@ class RelayGateway:
             forward_payload["messages"] = _apply_redaction_to_messages(messages)
 
         is_stream = bool(payload.get("stream", False))
-        est_prompt_tok = max(8, len(joined_all or primary_target) // 3)
+        extra_prompt_tok = estimate_extra_prompt_tokens(messages, payload)
+        est_prompt_tok = max(8, len(joined_all or primary_target) // 3 + extra_prompt_tok)
         if key_rec is not None:
             reserved = await asyncio.to_thread(self.key_store.reserve_tokens, key_rec.key_id, est_prompt_tok)
             if not reserved:
@@ -1098,7 +1176,7 @@ class RelayGateway:
         key_id = key_rec.key_id if key_rec else "anonymous"
         key_label = key_rec.label if key_rec else "anonymous"
         client_ip = request.client.host if request.client else "local"
-        sess_id = f"relay:{key_id}" if key_rec else f"relay:anon:{client_ip}"
+        sess_id = self._resolve_session_id(key_rec=key_rec, client_ip=client_ip, payload=payload)
         is_shadow = self._is_shadow_mode(key_rec)
         mode_lbl = "shadow" if is_shadow else "enforce"
 
@@ -1139,7 +1217,8 @@ class RelayGateway:
         )
 
         is_stream = bool(payload.get("stream", False))
-        est_prompt_tok = max(8, len(joined_all or primary_target) // 3)
+        extra_prompt_tok = estimate_extra_prompt_tokens(norm_msgs, norm_payload)
+        est_prompt_tok = max(8, len(joined_all or primary_target) // 3 + extra_prompt_tok)
         if key_rec is not None:
             reserved = await asyncio.to_thread(self.key_store.reserve_tokens, key_rec.key_id, est_prompt_tok)
             if not reserved:

@@ -30,12 +30,12 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from veriguard.config import PROJECT_ROOT, Settings, get_settings
+from veriguard.config import Settings, get_settings, resolve_default_jailbreak_corpus_dir
 from veriguard.llm.client import Embedder
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CORPUS_DIR = PROJECT_ROOT / "data" / "jailbreak_corpus"
+DEFAULT_CORPUS_DIR = resolve_default_jailbreak_corpus_dir()
 
 # Minimal built-in fallback used ONLY when `data/jailbreak_corpus/` is absent (e.g. bare wheel).
 _FALLBACK_ENTRIES: tuple[dict[str, str], ...] = (

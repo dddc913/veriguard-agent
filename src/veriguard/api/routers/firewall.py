@@ -20,7 +20,11 @@ from veriguard.api.schemas import (
     PolicyCompileRequest,
     PolicyUpdateRequest,
     ProxySimulateRequest,
+    SandboxExecApiRequest,
+    ShellCheckRequest,
+    SupplyChainScanRequest,
     ToolScanRequest,
+    WorkspacePinRequest,
 )
 from veriguard.api.state import AppContext
 from veriguard.kb.parser import parse_markdown_clauses
@@ -364,5 +368,148 @@ def build_firewall_router(ctx: AppContext) -> APIRouter:
             "yaml": rep.policy.to_yaml_str(),
             "policy": rep.policy.model_dump(),
         }
+
+    # --- Supply-Chain Scanner, Shell Command AST & Workstation Host Audit APIs ---
+    @router.post("/api/v1/supply-chain/check-cmd")
+    def check_command_api(req: ShellCheckRequest) -> dict[str, Any]:
+        from veriguard.security.shell_guard import inspect_shell_command
+
+        cwd_p = Path(req.cwd) if req.cwd and Path(req.cwd).is_dir() else None
+        verdict = inspect_shell_command(req.command, cwd=cwd_p)
+        if req.record_audit and (verdict.blocked or verdict.requires_approval):
+            ctx.get_audit_store().record_event(
+                AuditEvent(
+                    session_id="api_shell_guard",
+                    role="admin_api",
+                    direction="ingress",
+                    tool_name="shell_command_guard",
+                    action=verdict.action,
+                    blocked=verdict.blocked,
+                    risk_score=verdict.risk_score,
+                    categories=verdict.categories,
+                    layer_triggered="SHELL_COMMAND_GUARD",
+                    reason=verdict.reason,
+                    sanitized_preview=redact_sensitive(req.command[:300])[0],
+                    policy_refs=verdict.policy_refs,
+                )
+            )
+        return verdict.model_dump()
+
+    @router.post("/api/v1/supply-chain/scan-repo")
+    async def scan_repo_api(req: SupplyChainScanRequest) -> dict[str, Any]:
+        from veriguard.supply_chain import scan_repository, to_sarif_report
+
+        p = Path(req.target_path)
+        if not p.exists():
+            raise HTTPException(status_code=404, detail=f"Target path not found: {req.target_path}")
+        rep = await asyncio.to_thread(scan_repository, p, fast_preflight=req.fast_preflight, fail_on=req.fail_on)
+        if req.output_format == "sarif":
+            return to_sarif_report(rep)
+        return rep.model_dump()
+
+    @router.post("/api/v1/supply-chain/scan-skill")
+    async def scan_skill_api(req: SupplyChainScanRequest) -> dict[str, Any]:
+        from veriguard.supply_chain import scan_skill_bundle, to_sarif_report
+
+        p = Path(req.target_path)
+        if not p.exists():
+            raise HTTPException(status_code=404, detail=f"Target skill path not found: {req.target_path}")
+        rep = await asyncio.to_thread(scan_skill_bundle, p, fail_on=req.fail_on)
+        if req.output_format == "sarif":
+            return to_sarif_report(rep)
+        return rep.model_dump()
+
+    @router.get("/api/v1/supply-chain/scan-host")
+    async def scan_host_api() -> dict[str, Any]:
+        from veriguard.supply_chain import scan_local_agent_host
+
+        rep = await asyncio.to_thread(scan_local_agent_host)
+        return rep.model_dump()
+
+    @router.get("/api/v1/supply-chain/pins")
+    def list_workspace_pins_api() -> dict[str, Any]:
+        pins = ctx.get_audit_store().list_workspace_pins()
+        return {"count": len(pins), "pins": pins}
+
+    @router.post("/api/v1/supply-chain/pins")
+    async def mutate_workspace_pin_api(req: WorkspacePinRequest) -> dict[str, Any]:
+        from veriguard.supply_chain import scan_repository
+
+        p = Path(req.workspace_path)
+        if not p.exists():
+            raise HTTPException(status_code=404, detail=f"Workspace path not found: {req.workspace_path}")
+        store = ctx.get_audit_store()
+        if req.action == "revoke":
+            removed = await asyncio.to_thread(store.unpin_workspace, p)
+            return {"status": "revoked" if removed else "not_found", "workspace_path": str(p.resolve())}
+
+        rep = await asyncio.to_thread(scan_repository, p, fast_preflight=True)
+        has_critical = any(f.severity == "CRITICAL" for f in rep.findings)
+        if has_critical and not req.force:
+            raise HTTPException(
+                status_code=409,
+                detail=f"工作区存在 CRITICAL 供应链风险（grade={rep.overall_grade}），拒绝锁定信任指纹（需先清理或显式传 force=true）",
+            )
+        pin = await asyncio.to_thread(store.pin_workspace, p, rep.config_fingerprint, note=req.note)
+        return {"status": "pinned", "pin": pin, "grade": rep.overall_grade}
+
+    @router.post("/api/v1/supply-chain/sandbox-exec")
+    async def sandbox_exec_api(req: SandboxExecApiRequest) -> dict[str, Any]:
+        import shutil
+
+        from veriguard.security.sandbox_exec import run_sandboxed_command
+
+        if not ctx.cfg.allow_api_sandbox_exec:
+            raise HTTPException(status_code=403, detail="API sandbox execution disabled via ALLOW_API_SANDBOX_EXEC=false")
+
+        if req.runtime == "python":
+            argv: list[str] | str = [sys.executable, "-c", req.code_or_command]
+        elif req.runtime == "node":
+            node_bin = shutil.which("node")
+            if not node_bin:
+                raise HTTPException(status_code=503, detail="Node.js runtime not found on server PATH")
+            argv = [node_bin, "-e", req.code_or_command]
+        else:
+            argv = req.code_or_command
+
+        with tempfile.TemporaryDirectory(prefix="vg_api_sbx_cwd_") as empty_cwd:
+            res = await asyncio.to_thread(
+                run_sandboxed_command,
+                argv,
+                cwd=Path(empty_cwd),
+                no_network=req.no_network,
+                allow_loopback=req.allow_loopback,
+                isolate_home=req.isolate_home,
+                protect_host_home=True,
+                scrub_env=True,
+                skip_static_check=req.skip_static_check,
+                allow_degraded=req.allow_degraded,
+                timeout_seconds=min(10.0, req.timeout_seconds),
+            )
+
+        blocked_flag = res.blocked_pre_exec or res.runtime_violation_detected or res.timed_out
+        ctx.get_audit_store().record_event(
+            AuditEvent(
+                session_id="api_sandbox",
+                role="admin_api",
+                direction="sandbox_exec",
+                tool_name=f"sandbox:{req.runtime}",
+                action="block" if blocked_flag else "allow",
+                blocked=blocked_flag,
+                risk_score=0.95 if blocked_flag else 0.0,
+                categories=(
+                    ["pre_exec_blocked"]
+                    if res.blocked_pre_exec
+                    else (["runtime_sandbox_violation"] if res.runtime_violation_detected else (["timeout"] if res.timed_out else []))
+                ),
+                layer_triggered="SANDBOX_EXEC",
+                reason=res.reason,
+                sanitized_preview=redact_sensitive(req.code_or_command[:260])[0],
+                policy_refs=["OWASP-LLM06"],
+                latency_ms=res.duration_ms,
+                details={"active_isolations": res.active_isolations, "dropped_artifacts": res.dropped_home_artifacts},
+            )
+        )
+        return res.model_dump()
 
     return router

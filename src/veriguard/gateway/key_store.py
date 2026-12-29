@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -110,7 +110,9 @@ class RelayKeyStore:
         self.max_log_rows = max_log_rows
         self.strike_decay_hours = max(0.0, float(strike_decay_hours))
         self._lock = threading.Lock()
-        self._rpm_windows: dict[str, deque[float]] = {}
+        self._rpm_windows: OrderedDict[str, deque[float]] = OrderedDict()
+        self._max_rpm_buckets = 10_000
+        self._key_count_cache: int | None = None
         self._traffic_writes = 0
         self._init_schema()
 
@@ -307,6 +309,8 @@ class RelayKeyStore:
                 ),
             )
             row = conn.execute("SELECT * FROM relay_api_keys WHERE key_id = ?", (key_id,)).fetchone()
+        with self._lock:
+            self._key_count_cache = None
         return raw_key, self._row_to_key(row)
 
     def authenticate(self, raw_key: str) -> RelayKeyRecord | None:
@@ -353,8 +357,9 @@ class RelayKeyStore:
 
             if needs_reset:
                 conn.execute(
-                    "UPDATE relay_api_keys SET daily_tokens_used = 0, tokens_reset_date = ?, last_used_at = ? WHERE key_id = ?",
-                    (today, now, row["key_id"]),
+                    "UPDATE relay_api_keys SET daily_tokens_used = 0, tokens_reset_date = ?, last_used_at = ? "
+                    "WHERE key_id = ? AND tokens_reset_date != ?",
+                    (today, now, row["key_id"], today),
                 )
             elif should_touch:
                 conn.execute(
@@ -382,18 +387,30 @@ class RelayKeyStore:
         return [self._row_to_key(r) for r in rows]
 
     def count_keys(self) -> int:
+        with self._lock:
+            if self._key_count_cache is not None and self._key_count_cache > 0:
+                return self._key_count_cache
         with self._connect() as conn:
-            return int(conn.execute("SELECT COUNT(*) FROM relay_api_keys").fetchone()[0])
+            cnt = int(conn.execute("SELECT COUNT(*) FROM relay_api_keys").fetchone()[0])
+        with self._lock:
+            self._key_count_cache = cnt
+        return cnt
 
     def check_rpm(self, key_id: str, rpm_limit: int) -> bool:
         now = time.monotonic()
         with self._lock:
-            # Evict inactive RPM windows if dict grows large
             if len(self._rpm_windows) > 500:
                 stale = [k for k, dq in self._rpm_windows.items() if not dq or (now - dq[-1]) > 120.0]
                 for k in stale:
                     self._rpm_windows.pop(k, None)
-            win = self._rpm_windows.setdefault(key_id, deque())
+            win = self._rpm_windows.get(key_id)
+            if win is None:
+                while len(self._rpm_windows) >= self._max_rpm_buckets:
+                    self._rpm_windows.popitem(last=False)
+                win = deque()
+                self._rpm_windows[key_id] = win
+            else:
+                self._rpm_windows.move_to_end(key_id)
             while win and (now - win[0]) > 60.0:
                 win.popleft()
             if len(win) >= rpm_limit:

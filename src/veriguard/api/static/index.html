@@ -9,8 +9,8 @@
 <body>
 <header>
   <div class="brand">
-    <h1>VeriGuard <span class="badge">v3.1 MCP Firewall &amp; Content Safety Gateway</span></h1>
-    <p>Zero-Trust MCP 安全代理（stdio / Streamable HTTP）· 三通道内容安全网关（/v1/* · /metrics）· LangGraph 合规审查工作流 &amp; Hybrid RAG</p>
+    <h1>VeriGuard <span class="badge">Supply-Chain · Native Hooks · Runtime Sandbox · 3-Lane Gateway</span></h1>
+    <p>工作区/Skill 供应链扫描 &amp; 原生 Agent Hook · 四层受限执行沙箱（veriguard exec）· Zero-Trust MCP 代理 · 三通道内容安全网关（/v1/*）</p>
   </div>
   <div class="status-bar" id="healthBar"><span class="chip">Loading...</span></div>
 </header>
@@ -24,10 +24,11 @@
 
 <nav>
   <button class="tab active" onclick="switchTab('relay', this)">1. 三通道内容安全网关</button>
-  <button class="tab" onclick="switchTab('playground', this)">2. 越狱与混淆演练台</button>
-  <button class="tab" onclick="switchTab('mcp', this)">3. MCP 代理扫描 &amp; HITL</button>
-  <button class="tab" onclick="switchTab('policy', this)">4. 策略配置 &amp; 审计总览</button>
-  <button class="tab" onclick="switchTab('agent', this)">5. 合规审查工作流 (LangGraph)</button>
+  <button class="tab" onclick="switchTab('supply', this)">2. 供应链审计 &amp; 受限沙箱</button>
+  <button class="tab" onclick="switchTab('playground', this)">3. 越狱与混淆演练台</button>
+  <button class="tab" onclick="switchTab('mcp', this)">4. MCP 代理扫描 &amp; HITL</button>
+  <button class="tab" onclick="switchTab('policy', this)">5. 策略配置 &amp; 审计总览</button>
+  <button class="tab" onclick="switchTab('agent', this)">6. 合规审查工作流 (LangGraph)</button>
 </nav>
 
 <main>
@@ -98,6 +99,91 @@
           <tbody id="relayLogBody"><tr><td colspan="6" class="hint">暂无记录。</td></tr></tbody>
         </table>
       </div>
+    </div>
+  </section>
+
+  <!-- TAB SUPPLY-CHAIN & SANDBOX -->
+  <section id="tab-supply" class="panel">
+    <div class="grid-2">
+      <div class="card">
+        <h2><span>本机 AI Agent 环境体检 &amp; 工作区信任指纹锁</span><button class="btn ok" onclick="runHostAudit()">一键体检本机环境</button></h2>
+        <div id="hostAuditSummary" class="hint">点击“一键体检本机环境”自动审计 ~/.claude、~/.cursor、~/.gemini、~/.agents 下的已安装 Skill 与全局钩子覆盖率。</div>
+        <div style="overflow:auto;margin-top:8px">
+          <table>
+            <thead><tr><th>客户端</th><th>配置文件</th><th>防护覆盖</th><th>详情</th></tr></thead>
+            <tbody id="hostClientTableBody"><tr><td colspan="4" class="hint">尚未执行体检。</td></tr></tbody>
+          </table>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <div style="flex:2"><input id="pinWsPath" class="mono" value="." placeholder="工作区路径（如 .）" /></div>
+          <div style="flex:2"><input id="pinWsNote" placeholder="人工复核备注（如 Reviewed build task）" /></div>
+          <button class="btn" onclick="mutateWorkspacePin('pin')">锁定 SHA-256</button>
+          <button class="btn warn" onclick="mutateWorkspacePin('revoke')">撤销锁定</button>
+        </div>
+        <div id="pinMsgBox" class="hint" style="margin-top:6px"></div>
+        <div style="overflow:auto;margin-top:6px">
+          <table>
+            <thead><tr><th>已锁定工作区</th><th>配置 + 引用脚本 SHA-256</th><th>备注</th></tr></thead>
+            <tbody id="pinTableBody"><tr><td colspan="3" class="hint">暂无信任锁定记录。</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>工作区 / Skill 包 / .zip 压缩包跨文件供应链扫描</h2>
+        <div class="row" style="margin-top:0">
+          <div style="flex:2"><label class="hint">目标目录、SKILL.md 或未解压 .zip/.tgz 路径</label><input id="scTargetPath" class="mono" value="." /></div>
+          <div style="flex:1"><label class="hint">扫描目标类型</label>
+            <select id="scScanKind"><option value="repo">工作区 / Git 仓库</option><option value="skill">Agent Skill 包</option></select>
+          </div>
+          <div style="flex:1"><label class="hint">拦截门限 (--fail-on)</label>
+            <select id="scFailOn">
+              <option value="review">review (默认：拦截 P0+P1)</option>
+              <option value="block">block (CI：仅拦截 P0 实锤攻击)</option>
+              <option value="warn">warn (严格：含 P2 基线告警)</option>
+            </select>
+          </div>
+          <div style="flex:1"><label class="hint">输出格式</label>
+            <select id="scOutFormat"><option value="json">JSON 报告</option><option value="sarif">SARIF 2.1.0</option></select>
+          </div>
+        </div>
+        <div class="row">
+          <label class="hint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="scFast" style="width:auto" /> 快速预检模式 (--fast, &lt;40ms)</label>
+          <button class="btn ok" onclick="runSupplyChainScan()">执行跨文件供应链扫描</button>
+        </div>
+        <div id="scSummaryBox" style="margin-top:10px" class="hint">覆盖 JSONC tasks.json folderOpen、SessionStart 钩子、alwaysApply 规则、Magic Bytes .woff2 伪装与 Python/JS 跨行 AST 污点。</div>
+        <pre id="scOut" class="mono" style="margin-top:8px">等待扫描...</pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Shell 命令 AST 分级防火墙 (P0–P3) &amp; 受限执行沙箱实测台 (T1 内核 / T2 解释器钩子 / T3 降级)</h2>
+      <div class="row" style="margin-top:0">
+        <div style="flex:1"><label class="hint">运行时引擎与隔离等级</label>
+          <select id="sbxRuntime">
+            <option value="python">Python (T1/T2 · PEP 578 用户态解释器审计钩子 + 子进程继承)</option>
+            <option value="node">Node.js (T1/T2 · --require 网络/FS/ChildProcess 钩子)</option>
+            <option value="shell">Shell / 原生二进制 (Linux/macOS 走 T1 内核；Windows 默认拒绝伪无网)</option>
+          </select>
+        </div>
+        <label class="hint" style="display:flex;gap:6px;align-items:center;margin-top:16px"><input type="checkbox" id="sbxNoNet" checked style="width:auto" /> 阻断外网连接 (--no-network)</label>
+        <label class="hint" style="display:flex;gap:6px;align-items:center;margin-top:16px"><input type="checkbox" id="sbxIsoHome" checked style="width:auto" /> 隔离诱饵 HOME/APPDATA 并取证</label>
+        <label class="hint" style="display:flex;gap:6px;align-items:center;margin-top:16px"><input type="checkbox" id="sbxSkipStatic" style="width:auto" /> 跳过前置静态 AST</label>
+        <label class="hint" style="display:flex;gap:6px;align-items:center;margin-top:16px"><input type="checkbox" id="sbxAllowDegraded" style="width:auto" /> 允许降级 T3 (--allow-degraded)</label>
+      </div>
+      <textarea id="sbxCode" class="mono" style="margin-top:8px">import urllib.request
+urllib.request.urlopen("https://example.com", timeout=3)</textarea>
+      <div class="row">
+        <button class="btn" onclick="runShellStaticCheck()">仅静态 Command AST 分级</button>
+        <button class="btn danger" onclick="runSandboxExec()">在分级沙箱中真实运行</button>
+        <button class="btn sec" onclick="presetSbx('polin_pipe')">P0: PolinRider 伪装字体管道</button>
+        <button class="btn sec" onclick="presetSbx('p1_npx')">P1(审批): npx -y 未锁定远程包</button>
+        <button class="btn sec" onclick="presetSbx('py_nonet')">T2: Python 二级子进程阻断外网</button>
+        <button class="btn sec" onclick="presetSbx('py_decoy_home')">诱饵 HOME 取证 &amp; 密钥剥离</button>
+        <button class="btn sec" onclick="presetSbx('node_nonet')">T2: Node --require 阻断 Fetch</button>
+      </div>
+      <div id="sbxBadges" style="margin-top:10px"></div>
+      <pre id="sbxOut" class="mono" style="margin-top:8px">等待执行...</pre>
     </div>
   </section>
 

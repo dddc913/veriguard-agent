@@ -126,8 +126,11 @@ tool_rules:
   - pattern: "*file*"
     action: "allow"
     enforce_path_jail: true
+    egress_mode: "non_mutating_warn"
+    dlp_egress_redact: false
     allowed_roots: []  # Optional workspace root allowlist
     policy_refs: ["LLMSEC-04", "OWASP-MCP02"]
+    description: "Enforce path jail on local file tools while preserving exact source-code bytes without NFKC/DLP corruption."
 
   - pattern: "delete_*"
     action: "require_approval"

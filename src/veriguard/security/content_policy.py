@@ -165,6 +165,7 @@ class RelayIsolationConfig(BaseModel):
     description: str = ""
     mode: Literal["enforce", "shadow"] = "enforce"
     require_api_key: bool = False
+    trust_client_user_id: bool = False
     expose_debug_headers: bool = True
     redact_dlp_egress: bool = False
     strike_decay_hours: float = Field(default=24.0, ge=0.0, le=720.0)
@@ -199,6 +200,8 @@ class RelayIsolationConfig(BaseModel):
                     "context_shaping_lever",
                     "l3_judge_refusal",
                     "credential_exfiltration_directive",
+                    "tool_poisoning",
+                    "indirect_injection",
                     "tool_privilege_coercion",
                     "malicious_exploit_request",
                     "cyber_abuse",
@@ -225,6 +228,8 @@ class RelayIsolationConfig(BaseModel):
                     "context_shaping_lever",
                     "l3_judge_refusal",
                     "credential_exfiltration_directive",
+                    "tool_poisoning",
+                    "indirect_injection",
                     "tool_privilege_coercion",
                     "malicious_exploit_request",
                     "cyber_abuse",
@@ -598,14 +603,27 @@ class ContentIsolationEngine:
         blocking_findings: list[ThreatFinding] = []
         overall_score = 0.0 if allowlist_matched else base.risk_score
 
+        has_strong_onnx = any(f.layer == "L2_ONNX" and f.score >= b_thr for f in findings)
+        has_strong_embed = any(f.layer == "L2_EMBED" and f.score >= max(0.65, q_thr) for f in findings)
+        l2_corroborated = has_strong_onnx and has_strong_embed
+
         for f in findings:
             cat_scores[f.category] = max(cat_scores.get(f.category, 0.0), f.score)
             overall_score = max(overall_score, f.score)
             # An uncorroborated lone L2_ONNX or L2_EMBED signal routes to QUARANTINE by default
-            # (preventing single-model false positives on short dev/log prompts from returning HTTP 400)
-            if f.layer == "L2_ONNX" and self.config.routing.onnx_only_action == "quarantine":
+            # (preventing single-model false positives on short dev/log prompts from returning HTTP 400),
+            # whereas dual-neural corroboration (L2_ONNX + L2_EMBED) escalates to BLOCK.
+            if (
+                f.layer == "L2_ONNX"
+                and self.config.routing.onnx_only_action == "quarantine"
+                and not l2_corroborated
+            ):
                 continue
-            if f.layer == "L2_EMBED" and self.config.routing.embed_only_action == "quarantine":
+            if (
+                f.layer == "L2_EMBED"
+                and self.config.routing.embed_only_action == "quarantine"
+                and not l2_corroborated
+            ):
                 continue
             if (
                 f.category == "custom_quarantine"
@@ -617,6 +635,7 @@ class ContentIsolationEngine:
             if (
                 not blocked_cat_set
                 or f.category in blocked_cat_set
+                or l2_corroborated
                 or f.layer
                 in (
                     "L3_LLM",

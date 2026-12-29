@@ -118,3 +118,34 @@ class RelayKeyActionRequest(BaseModel):
 
 class RelayConfigUpdateRequest(BaseModel):
     yaml_text: str = Field(..., min_length=10)
+
+
+class ShellCheckRequest(BaseModel):
+    command: str = Field(..., min_length=1, max_length=8000)
+    cwd: str | None = None
+    record_audit: bool = True
+
+
+class SupplyChainScanRequest(BaseModel):
+    target_path: str = Field(..., min_length=1, max_length=1024)
+    fast_preflight: bool = False
+    fail_on: Literal["block", "review", "warn"] = "review"
+    output_format: Literal["json", "sarif"] = "json"
+
+
+class WorkspacePinRequest(BaseModel):
+    workspace_path: str = Field(default=".", min_length=1, max_length=1024)
+    action: Literal["pin", "revoke"] = "pin"
+    note: str = Field(default="", max_length=240)
+    force: bool = False
+
+
+class SandboxExecApiRequest(BaseModel):
+    runtime: Literal["python", "node", "shell"] = "python"
+    code_or_command: str = Field(..., min_length=1, max_length=4000)
+    no_network: bool = True
+    allow_loopback: bool = False
+    isolate_home: bool = True
+    skip_static_check: bool = False
+    allow_degraded: bool = False
+    timeout_seconds: float = Field(default=5.0, ge=0.5, le=10.0)

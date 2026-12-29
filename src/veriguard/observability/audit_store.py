@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -47,11 +48,14 @@ class ToolFingerprintStatus(BaseModel):
 class PersistentAuditStore:
     """Thread-safe SQLite store backing real-time firewall auditing, Rug-Pull locks, and HITL queues."""
 
+    SCHEMA_VERSION = 2
+
     def __init__(self, db_path: Path | str, max_event_rows: int = 50_000) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.max_event_rows = max_event_rows
         self._event_writes = 0
+        self._write_lock = threading.Lock()
         self._init_schema()
 
     @contextmanager
@@ -67,6 +71,14 @@ class PersistentAuditStore:
             conn.close()
 
     def _init_schema(self) -> None:
+        if self.db_path.is_file():
+            try:
+                with sqlite3.connect(str(self.db_path), timeout=5.0) as ro_conn:
+                    cur_ver = int(ro_conn.execute("PRAGMA user_version").fetchone()[0])
+                    if cur_ver >= self.SCHEMA_VERSION:
+                        return
+            except sqlite3.Error:
+                pass
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(
@@ -119,6 +131,14 @@ class PersistentAuditStore:
                     reviewer_note TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_hitl_status ON hitl_approvals(status, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS workspace_trust_pins (
+                    workspace_path TEXT PRIMARY KEY,
+                    config_fingerprint TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    pinned_at TEXT NOT NULL,
+                    last_verified_at TEXT NOT NULL
+                );
                 """
             )
             # Safe schema migration for existing databases
@@ -134,9 +154,15 @@ class PersistentAuditStore:
                 conn.execute(
                     "ALTER TABLE mcp_tool_fingerprints ADD COLUMN rug_pull_flagged INTEGER NOT NULL DEFAULT 0"
                 )
+            conn.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
     def record_event(self, event: AuditEvent) -> AuditEvent:
-        self._event_writes += 1
+        should_prune = False
+        with self._write_lock:
+            self._event_writes += 1
+            if self._event_writes >= 200:
+                self._event_writes = 0
+                should_prune = True
         with self._connect() as conn:
             conn.execute(
                 """
@@ -165,8 +191,7 @@ class PersistentAuditStore:
                     json.dumps(event.details, ensure_ascii=False),
                 ),
             )
-            if self._event_writes >= 200:
-                self._event_writes = 0
+            if should_prune:
                 conn.execute(
                     """
                     DELETE FROM security_audit_logs
@@ -423,6 +448,48 @@ class PersistentAuditStore:
             rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
+    def is_tool_pinned(self, server_id: str, tool_name: str) -> bool:
+        """Return True if `(server_id, tool_name)` has already been scanned and recorded in SQLite."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM mcp_tool_fingerprints WHERE server_id = ? AND tool_name = ?",
+                (server_id, tool_name),
+            ).fetchone()
+        return row is not None
+
+    def find_recent_approved_hitl(
+        self,
+        *,
+        role: str,
+        tool_name: str,
+        sanitized_args: dict[str, Any],
+        ttl_seconds: float = 300.0,
+    ) -> dict[str, Any] | None:
+        """Return a matching recently approved HITL decision so post-timeout IDE retries succeed without re-hanging."""
+        canonical_args = json.dumps(sanitized_args, sort_keys=True, ensure_ascii=False)
+        now_dt = datetime.now(UTC)
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM hitl_approvals
+                WHERE role = ? AND tool_name = ? AND status = 'approved'
+                ORDER BY decided_at DESC LIMIT 10
+                """,
+                (role, tool_name),
+            ).fetchall()
+        for r in rows:
+            try:
+                stored_canonical = json.dumps(json.loads(r["sanitized_args_json"]), sort_keys=True, ensure_ascii=False)
+                if stored_canonical != canonical_args:
+                    continue
+                decided_raw = r["decided_at"] or r["created_at"]
+                decided_dt = datetime.fromisoformat(str(decided_raw))
+                if (now_dt - decided_dt).total_seconds() <= ttl_seconds:
+                    return dict(r)
+            except Exception:
+                continue
+        return None
+
     # --- HITL Approval persistence ---
     def create_approval(
         self,
@@ -517,3 +584,65 @@ class PersistentAuditStore:
             }
             for r in rows
         ]
+
+    # --- Workspace Supply-Chain Config Trust Pinning & Drift Detection ---
+    @staticmethod
+    def _normalize_ws_key(workspace_path: str | Path) -> str:
+        p = str(Path(workspace_path).resolve()).replace("\\", "/").rstrip("/")
+        return p.lower() if len(p) >= 2 and p[1] == ":" else p
+
+    def pin_workspace(
+        self,
+        workspace_path: str | Path,
+        config_fingerprint: str,
+        *,
+        note: str = "",
+    ) -> dict[str, str]:
+        ws_key = self._normalize_ws_key(workspace_path)
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO workspace_trust_pins (
+                    workspace_path, config_fingerprint, note, pinned_at, last_verified_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (ws_key, config_fingerprint, note.strip(), now, now),
+            )
+        return {
+            "workspace_path": ws_key,
+            "config_fingerprint": config_fingerprint,
+            "note": note.strip(),
+            "pinned_at": now,
+        }
+
+    def unpin_workspace(self, workspace_path: str | Path) -> bool:
+        ws_key = self._normalize_ws_key(workspace_path)
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM workspace_trust_pins WHERE workspace_path = ?", (ws_key,))
+        return cur.rowcount > 0
+
+    def verify_workspace_pin(self, workspace_path: str | Path, current_fingerprint: str) -> tuple[str, str]:
+        """Return `(status, pinned_fingerprint)` where status is `unpinned` | `trusted_match` | `drift_detected`."""
+        ws_key = self._normalize_ws_key(workspace_path)
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT config_fingerprint FROM workspace_trust_pins WHERE workspace_path = ?",
+                (ws_key,),
+            ).fetchone()
+            if row is None:
+                return "unpinned", ""
+            pinned_fp = str(row["config_fingerprint"])
+            if pinned_fp == current_fingerprint:
+                conn.execute(
+                    "UPDATE workspace_trust_pins SET last_verified_at = ? WHERE workspace_path = ?",
+                    (now, ws_key),
+                )
+                return "trusted_match", pinned_fp
+            return "drift_detected", pinned_fp
+
+    def list_workspace_pins(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM workspace_trust_pins ORDER BY pinned_at DESC").fetchall()
+        return [dict(r) for r in rows]

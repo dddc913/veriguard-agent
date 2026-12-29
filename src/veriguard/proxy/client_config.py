@@ -122,6 +122,12 @@ def wrap_mcp_client_config(
             proxy_args.extend(["--policy", resolved_policy])
         if enable_onnx:
             proxy_args.append("--onnx")
+        # Preserve explicitly declared per-server `env` keys across VeriGuard's ambient secret scrubber
+        declared_env = entry.get("env")
+        if isinstance(declared_env, dict):
+            for env_key in sorted(declared_env.keys()):
+                if isinstance(env_key, str) and env_key.strip():
+                    proxy_args.extend(["--pass-env", env_key.strip()])
         proxy_args.append("--")
         proxy_args.append(cmd)
         proxy_args.extend(orig_args)

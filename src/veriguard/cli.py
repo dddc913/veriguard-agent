@@ -1,4 +1,4 @@
-"""VeriGuard CLI: LangGraph Compliance Agent, 3-Lane Safety Gateway & Zero-Trust MCP Firewall."""
+"""VeriGuard CLI: AI Coding-Agent Supply-Chain Scanner, Native Hooks, Zero-Trust MCP Proxy & 3-Lane Safety Gateway."""
 
 from __future__ import annotations
 
@@ -20,20 +20,6 @@ from rich.table import Table
 
 from veriguard import __version__
 from veriguard.config import PROJECT_ROOT, Settings, get_settings
-from veriguard.kb.policy_compiler import compile_policy_from_path
-from veriguard.proxy.client_config import (
-    resolve_client_config_path,
-    unwrap_mcp_client_config,
-    wrap_mcp_client_config,
-)
-from veriguard.proxy.mcp_proxy import (
-    audit_upstream_http_server,
-    audit_upstream_stdio_server,
-    run_http_proxy,
-    run_stdio_proxy,
-)
-from veriguard.security.engine import SecurityEngine
-from veriguard.security.neural_detector import OnnxPromptInjectionClassifier
 
 console = Console()
 
@@ -52,7 +38,7 @@ def _configure_server_logging() -> None:
 @click.group()
 @click.version_option(version=__version__, prog_name="veriguard")
 def main() -> None:
-    """VeriGuard — AI Relay Content Isolation Proxy & Zero-Trust MCP Security Firewall."""
+    """VeriGuard — Pre-Open Supply-Chain Scanner, Native Agent Hooks, Zero-Trust MCP Proxy & 3-Lane LLM Safety Gateway."""
 
 
 @main.command("guard")
@@ -80,6 +66,8 @@ def cmd_guard(
     as_json: bool,
 ) -> None:
     """Test a single prompt or tool output against VeriGuard's 4-tier Jailbreak & Injection engine."""
+    from veriguard.security.engine import SecurityEngine
+
     settings = get_settings()
     llm_client = None
     if l3:
@@ -162,6 +150,8 @@ def cmd_scan_server(
     upstream_cmd: tuple[str, ...],
 ) -> None:
     """Connect to ANY upstream stdio or Streamable HTTP MCP server and audit all exposed tools."""
+    from veriguard.proxy.mcp_proxy import audit_upstream_http_server, audit_upstream_stdio_server
+
     if upstream_url:
         if upstream_cmd:
             raise click.UsageError(
@@ -263,6 +253,8 @@ def cmd_scan_server(
 @click.option("--onnx", is_flag=True, help="Enable local ONNX DeBERTa neural guard (L2)")
 @click.option("--db", "db_path", default=None, help="Path to shared SQLite audit/HITL database")
 @click.option("--server-id", default=None, help="Logical upstream server identifier")
+@click.option("--pass-env", "pass_env_vars", multiple=True, help="Allowlist specific env var name(s) through child secret scrubber")
+@click.option("--no-scrub-env", is_flag=True, help="Disable ambient secret env-var scrubbing on child stdio process")
 @click.argument("upstream_cmd", nargs=-1, type=click.UNPROCESSED, required=False)
 def cmd_proxy(
     policy_path: str | None,
@@ -274,9 +266,13 @@ def cmd_proxy(
     onnx: bool,
     db_path: str | None,
     server_id: str | None,
+    pass_env_vars: tuple[str, ...],
+    no_scrub_env: bool,
     upstream_cmd: tuple[str, ...],
 ) -> None:
     """Run transparent Zero-Trust MCP Proxy (stdio or Streamable HTTP) in front of ANY upstream MCP Server."""
+    from veriguard.proxy.mcp_proxy import run_http_proxy, run_stdio_proxy
+
     cmd = list(upstream_cmd)
     if cmd and cmd[0] == "--":
         cmd = cmd[1:]
@@ -303,6 +299,8 @@ def cmd_proxy(
                 enable_onnx=onnx,
                 host=host,
                 port=port,
+                pass_env=list(pass_env_vars) or None,
+                scrub_env=not no_scrub_env,
             )
         )
         return
@@ -316,6 +314,8 @@ def cmd_proxy(
             db_path=db_path,
             server_id=server_id,
             enable_onnx=onnx,
+            pass_env=list(pass_env_vars) or None,
+            scrub_env=not no_scrub_env,
         )
     )
 
@@ -325,12 +325,37 @@ def policy_group() -> None:
     """Policy-to-Guardrail Compiler & YAML policy utilities."""
 
 
+@policy_group.command("init")
+@click.option(
+    "-o",
+    "--output",
+    "output_path",
+    type=click.Path(path_type=Path),
+    default=Path("guard.yaml"),
+    show_default=True,
+    help="Target path for generated MCP firewall policy YAML",
+)
+@click.option("--force", is_flag=True, help="Overwrite existing output file")
+def cmd_policy_init(output_path: Path, force: bool) -> None:
+    """Write a production-ready default MCP `guard.yaml` policy template to customize."""
+    from veriguard.config import resolve_default_guard_policy_path
+
+    if output_path.exists() and not force:
+        raise click.ClickException(f"{output_path} already exists (pass --force to overwrite).")
+    src = resolve_default_guard_policy_path()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    console.print(f"[green]✓ Initialized MCP firewall policy template at [bold]{escape(str(output_path))}[/bold][/green]")
+
+
 @policy_group.command("compile")
 @click.argument("source_path", type=click.Path(exists=True, path_type=Path))
 @click.option("-o", "--output", "output_path", type=click.Path(path_type=Path), default=None, help="Output guard.yaml path")
 @click.option("--name", "policy_name", default=None, help="Compiled policy name")
 def cmd_policy_compile(source_path: Path, output_path: Path | None, policy_name: str | None) -> None:
-    """Compile any Markdown/PDF security handbook into an enforceable MCP guard.yaml."""
+    """Scaffold an initial MCP guard.yaml from Markdown/PDF security documents (heuristic keyword mapper)."""
+    from veriguard.kb.policy_compiler import compile_policy_from_path
+
     rep = compile_policy_from_path(source_path, output_yaml=output_path, policy_name=policy_name)
     table = Table(title=f"Policy-to-Guardrail Compilation ({escape(str(rep.source))})", box=box.ROUNDED)
     table.add_column("Control Domain", style="bold cyan")
@@ -340,10 +365,12 @@ def cmd_policy_compile(source_path: Path, output_path: Path | None, policy_name:
     console.print(table)
     console.print(
         f"[green]✓[/green] Scanned [bold]{rep.clauses_scanned}[/bold] clauses -> "
-        f"generated [bold]{len(rep.policy.tool_rules)}[/bold] tool rules & [bold]{len(rep.policy.roles)}[/bold] RBAC roles."
+        f"generated [bold]{len(rep.policy.tool_rules)}[/bold] tool rules & [bold]{len(rep.policy.roles)}[/bold] RBAC roles.\n"
+        "[yellow]Note:[/yellow] `policy compile` uses heuristic keyword mapping to scaffold an initial policy; "
+        "review tool patterns and `allowed_roots` before production enforcement (or use `veriguard policy init`)."
     )
     if output_path:
-        console.print(f"[green]✓[/green] Saved enforceable firewall policy to [bold]{escape(str(output_path))}[/bold]")
+        console.print(f"[green]✓[/green] Saved scaffolded firewall policy to [bold]{escape(str(output_path))}[/bold]")
     else:
         console.print(Panel(escape(rep.policy.to_yaml_str()), title="Generated guard.yaml", border_style="blue"))
 
@@ -401,6 +428,8 @@ def cmd_redteam(suite_path: Path | None, onnx: bool, embed: bool, as_json: bool)
 @click.option("--model", default=None, help="HuggingFace repo ID (default: ProtectAI/deberta-v3-base-prompt-injection-v2)")
 def cmd_download_onnx(model: str | None) -> None:
     """Download and verify the local ONNX DeBERTa prompt-injection/jailbreak model (zero PyTorch)."""
+    from veriguard.security.neural_detector import OnnxPromptInjectionClassifier
+
     settings = get_settings()
     repo = model or settings.onnx_guard_model
     endpoint_label = settings.hf_endpoint or "https://huggingface.co"
@@ -447,6 +476,8 @@ def cmd_wrap(
     dry_run: bool,
 ) -> None:
     """Idempotently wrap stdio MCP servers in a client config with VeriGuard Zero-Trust Proxy."""
+    from veriguard.proxy.client_config import resolve_client_config_path, wrap_mcp_client_config
+
     if not config_path and not client:
         raise click.UsageError("Provide --client claude|cursor|windsurf or --config <path>")
     target = Path(config_path) if config_path else resolve_client_config_path(client or "cursor")
@@ -480,6 +511,8 @@ def cmd_wrap(
 @click.option("--dry-run", is_flag=True, help="Preview changes without modifying config file")
 def cmd_unwrap(client: str | None, config_path: str | None, dry_run: bool) -> None:
     """Restore VeriGuard-wrapped stdio MCP servers back to their original commands."""
+    from veriguard.proxy.client_config import resolve_client_config_path, unwrap_mcp_client_config
+
     if not config_path and not client:
         raise click.UsageError("Provide --client claude|cursor|windsurf or --config <path>")
     target = Path(config_path) if config_path else resolve_client_config_path(client or "cursor")
@@ -765,6 +798,7 @@ def cmd_audit(
 @main.command("demo")
 def cmd_demo() -> None:
     """Zero-API-key end-to-end showcase of VeriGuard's MCP proxy, 3-lane gateway, and compliance agent."""
+    from veriguard.proxy.mcp_proxy import audit_upstream_stdio_server
     from veriguard.proxy.policy_schema import FirewallPolicy, FirewallPolicyEvaluator, ToolRule
     from veriguard.security.content_policy import ContentIsolationEngine, RelayIsolationConfig
 
@@ -1101,6 +1135,724 @@ def cmd_dashboard(host: str, port: int, reload_flag: bool) -> None:
         f"on http://{host}:{port}"
     )
     uvicorn.run("veriguard.api.main:app", host=host, port=port, reload=reload_flag)
+
+
+@main.command("init")
+@click.argument("repo_path", type=click.Path(exists=True, file_okay=False, path_type=Path), default=Path("."))
+@click.option("--force", is_flag=True, help="Overwrite an existing .veriguard.yaml")
+def cmd_init_project_config(repo_path: Path, force: bool) -> None:
+    """Generate a `.veriguard.yaml` supply-chain & CI configuration file in the workspace."""
+    from veriguard.supply_chain import DEFAULT_VERIGUARD_YAML_TEMPLATE
+
+    target = repo_path.resolve() / ".veriguard.yaml"
+    if target.exists() and not force:
+        raise click.ClickException(f"{target} already exists (pass --force to overwrite).")
+    target.write_text(DEFAULT_VERIGUARD_YAML_TEMPLATE, encoding="utf-8")
+    console.print(f"[green]✓ Created [bold]{escape(str(target))}[/bold][/green]")
+
+
+@main.command("scan-repo")
+@click.argument("repo_path", type=click.Path(exists=True, path_type=Path), default=Path("."))
+@click.option("--fast", "fast_preflight", is_flag=True, help="Fast pre-flight scan (<40 ms on large monorepos)")
+@click.option(
+    "--fail-on",
+    type=click.Choice(["block", "review", "warn"]),
+    default=None,
+    help="Exit non-zero threshold: 'block' (P0 confirmed malware only, ideal for CI), 'review' (P0+P1 unpinned auto-exec, default), or 'warn' (P0+P1+P2)",
+)
+@click.option("--exclude", "exclude_paths", multiple=True, help="Glob path pattern(s) to exclude (repeatable)")
+@click.option("--ignore-rule", "ignore_rules", multiple=True, help="Rule ID or wildcard pattern(s) to suppress (repeatable)")
+@click.option(
+    "--format",
+    "out_format",
+    type=click.Choice(["text", "json", "sarif"]),
+    default="text",
+    show_default=True,
+    help="Output format (SARIF 2.1.0 integrates directly with GitHub Code Scanning & VS Code)",
+)
+@click.option("--json-out", "as_json", is_flag=True, help="Alias for --format json")
+@click.option("-o", "--output", "output_file", type=click.Path(path_type=Path), default=None, help="Write report to file")
+def cmd_scan_repo(
+    repo_path: Path,
+    fast_preflight: bool,
+    fail_on: str | None,
+    exclude_paths: tuple[str, ...],
+    ignore_rules: tuple[str, ...],
+    out_format: str,
+    as_json: bool,
+    output_file: Path | None,
+) -> None:
+    """Pre-open workspace, git repo, or `.zip/.tar.gz` archive supply-chain scanner."""
+    from veriguard.supply_chain import scan_repository, to_sarif_report
+
+    report = scan_repository(
+        repo_path,
+        fast_preflight=fast_preflight,
+        fail_on=fail_on,  # type: ignore[arg-type]
+        exclude_paths=exclude_paths,
+        ignore_rules=ignore_rules,
+    )
+    eff_fmt = "json" if as_json else out_format
+
+    if eff_fmt in ("json", "sarif"):
+        serialized = (
+            json.dumps(to_sarif_report(report), ensure_ascii=False, indent=2)
+            if eff_fmt == "sarif"
+            else report.model_dump_json(indent=2)
+        )
+        if output_file is not None:
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            output_file.write_text(serialized + "\n", encoding="utf-8")
+        else:
+            click.echo(serialized)
+        sys.exit(2 if report.blocked else 0)
+
+    grade_color = {"A": "green", "B": "cyan", "C": "yellow", "D": "orange3", "F": "red"}.get(
+        report.overall_grade, "white"
+    )
+    tc = report.tier_counts
+    console.print(
+        Panel(
+            f"[bold]Workspace:[/bold] {escape(report.repo_path)}\n"
+            f"[bold]Security Grade:[/bold] [bold {grade_color}]{report.overall_grade}[/bold {grade_color}]   "
+            f"[bold]Verdict:[/bold] [{grade_color}]{report.verdict}[/{grade_color}] (fail-on={report.fail_on})   "
+            f"[bold]Risk Score:[/bold] {report.risk_score:.2f}\n"
+            f"[bold]Tiers:[/bold] P0(block)={tc.get('P0_CRITICAL', 0)} · P1(review)={tc.get('P1_HIGH', 0)} · "
+            f"P2(warn)={tc.get('P2_MEDIUM', 0)} · P3(info)={tc.get('P3_LOW', 0)}   "
+            f"[bold]Files / Skills:[/bold] {report.files_scanned} / {report.skills_audited}\n"
+            f"[bold]Config Lock SHA-256:[/bold] [dim]{report.config_fingerprint[:32] or 'no-agent-configs'}[/dim]",
+            title="VeriGuard Pre-Open Workspace Supply-Chain Audit",
+            border_style=grade_color,
+        )
+    )
+
+    if report.findings:
+        tbl = Table(box=box.ROUNDED, show_lines=True)
+        tbl.add_column("Tier / Action", justify="center")
+        tbl.add_column("Rule ID", style="bold")
+        tbl.add_column("Location")
+        tbl.add_column("Reason & Evidence")
+        tier_style = {"P0_CRITICAL": "bold red", "P1_HIGH": "orange3", "P2_MEDIUM": "yellow", "P3_LOW": "cyan"}
+        for f in report.findings:
+            st = tier_style.get(f.tier, "white")
+            loc = f"{f.file}:{f.line}" if f.line > 1 else f.file
+            tbl.add_row(
+                f"[{st}]{f.tier}\n({f.action.upper()})[/{st}]",
+                escape(f.rule_id),
+                escape(loc),
+                f"{escape(f.reason)}\n[dim]{escape(f.evidence[:120])}[/dim]",
+            )
+        console.print(tbl)
+    else:
+        console.print("[green]✓ No zero-click hooks, masqueraded binary assets, or poisoned skills found.[/green]")
+
+    if report.blocked:
+        sys.exit(2)
+
+
+@main.command("scan-skill")
+@click.argument("skill_path", type=click.Path(exists=True, path_type=Path))
+@click.option(
+    "--fail-on",
+    type=click.Choice(["block", "review", "warn"]),
+    default=None,
+    help="Exit non-zero threshold: 'block' (P0 only), 'review' (P0+P1, default), or 'warn' (P0+P1+P2)",
+)
+@click.option("--exclude", "exclude_paths", multiple=True, help="Glob path pattern(s) to exclude (repeatable)")
+@click.option("--ignore-rule", "ignore_rules", multiple=True, help="Rule ID or wildcard pattern(s) to suppress (repeatable)")
+@click.option(
+    "--format",
+    "out_format",
+    type=click.Choice(["text", "json", "sarif"]),
+    default="text",
+    show_default=True,
+    help="Output format (text, json, or sarif)",
+)
+@click.option("--json-out", "as_json", is_flag=True, help="Alias for --format json")
+@click.option("-o", "--output", "output_file", type=click.Path(path_type=Path), default=None, help="Write report to file")
+def cmd_scan_skill(
+    skill_path: Path,
+    fail_on: str | None,
+    exclude_paths: tuple[str, ...],
+    ignore_rules: tuple[str, ...],
+    out_format: str,
+    as_json: bool,
+    output_file: Path | None,
+) -> None:
+    """Cross-file Agent Skill directory, `SKILL.md`, or `.zip/.tgz` archive supply-chain scanner."""
+    from veriguard.supply_chain import scan_skill_bundle, to_sarif_report
+
+    report = scan_skill_bundle(
+        skill_path,
+        fail_on=fail_on,  # type: ignore[arg-type]
+        exclude_paths=exclude_paths,
+        ignore_rules=ignore_rules,
+    )
+    eff_fmt = "json" if as_json else out_format
+    if eff_fmt in ("json", "sarif"):
+        serialized = (
+            json.dumps(to_sarif_report(report), ensure_ascii=False, indent=2)
+            if eff_fmt == "sarif"
+            else report.model_dump_json(indent=2)
+        )
+        if output_file is not None:
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            output_file.write_text(serialized + "\n", encoding="utf-8")
+        else:
+            click.echo(serialized)
+        sys.exit(2 if report.blocked else 0)
+
+    grade_color = {"A": "green", "B": "cyan", "C": "yellow", "D": "orange3", "F": "red"}.get(
+        report.overall_grade, "white"
+    )
+    tc = report.tier_counts
+    console.print(
+        Panel(
+            f"[bold]Skill:[/bold] {escape(report.skill_name)} ({escape(report.skill_path)})\n"
+            f"[bold]Security Grade:[/bold] [bold {grade_color}]{report.overall_grade}[/bold {grade_color}]   "
+            f"[bold]Verdict:[/bold] [{grade_color}]{report.verdict}[/{grade_color}] (fail-on={report.fail_on})   "
+            f"[bold]Risk Score:[/bold] {report.risk_score:.2f}\n"
+            f"[bold]Tiers:[/bold] P0(block)={tc.get('P0_CRITICAL', 0)} · P1(review)={tc.get('P1_HIGH', 0)} · "
+            f"P2(warn)={tc.get('P2_MEDIUM', 0)} · P3(info)={tc.get('P3_LOW', 0)}\n"
+            f"[bold]Bundled Scripts:[/bold] {len(report.bundled_scripts)}   "
+            f"[bold]Referenced in SKILL.md:[/bold] {len(report.referenced_scripts)}   "
+            f"[bold]Bundled node_modules:[/bold] {'[yellow]YES[/yellow]' if report.has_bundled_node_modules else '[green]NO[/green]'}   "
+            f"[bold]Native Binaries:[/bold] {len(report.bundled_binaries)}",
+            title="VeriGuard Agent Skill Supply-Chain Audit",
+            border_style=grade_color,
+        )
+    )
+    if report.findings:
+        tbl = Table(box=box.ROUNDED, show_lines=True)
+        tbl.add_column("Tier / Action", justify="center")
+        tbl.add_column("Rule ID", style="bold")
+        tbl.add_column("Location")
+        tbl.add_column("Reason & Evidence")
+        tier_style = {"P0_CRITICAL": "bold red", "P1_HIGH": "orange3", "P2_MEDIUM": "yellow", "P3_LOW": "cyan"}
+        for f in report.findings:
+            st = tier_style.get(f.tier, "white")
+            loc = f"{f.file}:{f.line}" if f.line > 1 else f.file
+            tbl.add_row(
+                f"[{st}]{f.tier}\n({f.action.upper()})[/{st}]",
+                escape(f.rule_id),
+                escape(loc),
+                f"{escape(f.reason)}\n[dim]{escape(f.evidence[:120])}[/dim]",
+            )
+        console.print(tbl)
+    else:
+        console.print("[green]✓ Skill bundle passed cross-file instruction, script & asset verification.[/green]")
+
+    if report.blocked:
+        sys.exit(2)
+
+
+@main.command("scan-host")
+@click.option("--home", "home_dir", type=click.Path(exists=True, path_type=Path), default=None, help="Override user home directory")
+@click.option("--json-out", "as_json", is_flag=True, help="Emit raw JSON HostAuditReport")
+def cmd_scan_host(home_dir: Path | None, as_json: bool) -> None:
+    """Audit all installed AI coding agent skills, global hooks, rules & MCP configs on this workstation."""
+    from veriguard.supply_chain import scan_local_agent_host
+
+    report = scan_local_agent_host(home_dir)
+    if as_json:
+        click.echo(report.model_dump_json(indent=2))
+        sys.exit(2 if report.blocked else 0)
+
+    grade_color = {"A": "green", "B": "cyan", "C": "yellow", "D": "orange3", "F": "red"}.get(
+        report.overall_grade, "white"
+    )
+    threat_color = {"A": "green", "B": "cyan", "C": "yellow", "D": "orange3", "F": "red"}.get(
+        report.threat_grade, "white"
+    )
+    posture_color = {"A": "green", "B": "cyan", "C": "yellow", "D": "orange3", "N/A": "dim"}.get(
+        report.posture_grade, "white"
+    )
+    console.print(
+        Panel(
+            f"[bold]Workstation Home:[/bold] {escape(report.home_dir)}\n"
+            f"[bold]Combined Grade:[/bold] [bold {grade_color}]{report.overall_grade}[/bold {grade_color}]   "
+            f"[bold]Threat Status:[/bold] [{threat_color}]{report.threat_grade} ({report.threat_verdict})[/{threat_color}]   "
+            f"[bold]Defense Posture:[/bold] [{posture_color}]{report.posture_grade} "
+            f"({report.protection_coverage_pct:.1f}% guarded: {report.protected_clients_total}/{report.active_clients_total})[/{posture_color}]\n"
+            f"[bold]Installed Skills Audited:[/bold] {report.skills_scanned}   "
+            f"[bold]Poisoned/Review Skills:[/bold] [{'red' if report.poisoned_skills else 'green'}]{report.poisoned_skills}[/]",
+            title="VeriGuard Local AI Agent Workstation Security Audit",
+            border_style=grade_color,
+        )
+    )
+
+    ctbl = Table(title="Agent Client Hook & MCP Protection Coverage", box=box.ROUNDED)
+    ctbl.add_column("Client", style="bold")
+    ctbl.add_column("Present", justify="center")
+    ctbl.add_column("VeriGuard Guarded", justify="center")
+    ctbl.add_column("Details")
+    for c in report.clients:
+        if not c.exists:
+            ctbl.add_row(escape(c.client), "[dim]no[/dim]", "[dim]-[/dim]", f"[dim]{escape(c.config_path)}[/dim]")
+            continue
+        detail = (
+            f"MCP wrapped: {c.mcp_servers_wrapped}/{c.mcp_servers_total}"
+            if c.mcp_servers_total
+            else f"3rd-party hooks: {c.third_party_hooks}"
+        )
+        ctbl.add_row(
+            escape(c.client),
+            "[green]yes[/green]",
+            "[green]YES[/green]" if c.hook_protected else "[yellow]NO[/yellow]",
+            escape(detail),
+        )
+    console.print(ctbl)
+
+    if report.remediation_commands:
+        rem_txt = "\n".join(f"  [cyan]{escape(cmd)}[/cyan]" for cmd in report.remediation_commands)
+        console.print(Panel(rem_txt, title="Recommended Hardening Commands", border_style="yellow"))
+
+    if report.findings:
+        ftbl = Table(title="Workstation Supply-Chain Findings", box=box.ROUNDED, show_lines=True)
+        ftbl.add_column("Tier", justify="center")
+        ftbl.add_column("Rule ID", style="bold")
+        ftbl.add_column("Location")
+        ftbl.add_column("Reason")
+        for f in report.findings:
+            ftbl.add_row(f"[bold red]{f.tier}[/bold red]", escape(f.rule_id), escape(f"{f.file}:{f.line}"), escape(f.reason))
+        console.print(ftbl)
+
+    if report.blocked:
+        sys.exit(2)
+
+
+@main.command("trust-repo")
+@click.argument("repo_path", type=click.Path(exists=True, path_type=Path), default=Path("."))
+@click.option("--note", default="", help="Approval note recorded with the SHA-256 config pin")
+@click.option("--revoke", is_flag=True, help="Revoke an existing workspace trust pin")
+@click.option("--force", is_flag=True, help="Allow pinning even when CRITICAL supply-chain findings exist")
+@click.option("--db", "db_path", default=None, help="Path to SQLite audit database")
+def cmd_trust_repo(repo_path: Path, note: str, revoke: bool, force: bool, db_path: str | None) -> None:
+    """Pin (or revoke) a reviewed workspace's SHA-256 config fingerprint for instant drift-guarded SessionStart."""
+    from veriguard.observability.audit_store import PersistentAuditStore
+    from veriguard.supply_chain import scan_repository
+
+    store = PersistentAuditStore(db_path or get_settings().local_db_path)
+    if revoke:
+        removed = store.unpin_workspace(repo_path)
+        msg = "Revoked workspace trust pin" if removed else "No trust pin existed"
+        console.print(f"[yellow]{msg} for {escape(str(repo_path.resolve()))}[/yellow]")
+        return
+
+    rep = scan_repository(repo_path, fast_preflight=True)
+    has_critical = any(f.severity == "CRITICAL" for f in rep.findings)
+    if has_critical and not force:
+        raise click.ClickException(
+            f"Refusing to pin workspace with CRITICAL supply-chain findings (grade={rep.overall_grade}). "
+            "Remediate findings first or pass --force."
+        )
+    pin = store.pin_workspace(repo_path, rep.config_fingerprint, note=note)
+    console.print(
+        Panel(
+            f"[bold]Workspace:[/bold] {escape(pin['workspace_path'])}\n"
+            f"[bold]Pinned Config SHA-256:[/bold] [green]{pin['config_fingerprint']}[/green]\n"
+            f"[bold]Note:[/bold] {escape(pin['note'] or '(none)')}",
+            title="VeriGuard Workspace Trust Pin Locked",
+            border_style="green",
+        )
+    )
+
+
+@main.group("git-hook")
+def git_hook_group() -> None:
+    """Install automatic `post-checkout` & `post-merge` Git supply-chain guards."""
+
+
+@git_hook_group.command("install")
+@click.argument("repo_path", type=click.Path(exists=True, path_type=Path), default=Path("."))
+@click.option("--block", "block_on_fail", is_flag=True, help="Return non-zero hook exit code when threats are detected")
+def cmd_git_hook_install(repo_path: Path, block_on_fail: bool) -> None:
+    """Install `post-checkout` & `post-merge` hooks so `git clone/pull` auto-audits incoming configs."""
+    from veriguard.supply_chain import install_git_supply_chain_hooks
+
+    try:
+        res = install_git_supply_chain_hooks(repo_path, block_on_fail=block_on_fail)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    console.print(
+        f"[green]✓ Git supply-chain hooks active in {escape(str(res.hooks_dir))}[/green] "
+        f"(installed={', '.join(res.installed) or 'none'}, existing={', '.join(res.already_installed) or 'none'})"
+    )
+
+
+@git_hook_group.command("uninstall")
+@click.argument("repo_path", type=click.Path(exists=True, path_type=Path), default=Path("."))
+def cmd_git_hook_uninstall(repo_path: Path) -> None:
+    """Remove VeriGuard `post-checkout` & `post-merge` blocks while preserving user Git hooks."""
+    from veriguard.supply_chain import uninstall_git_supply_chain_hooks
+
+    try:
+        res = uninstall_git_supply_chain_hooks(repo_path)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    console.print(
+        f"[green]✓ Removed VeriGuard Git hooks ({', '.join(res.removed) or 'none'})[/green] "
+        f"from {escape(str(res.hooks_dir))}"
+    )
+
+
+@main.command("check-cmd")
+@click.argument("command", required=True)
+@click.option("--cwd", type=click.Path(exists=True, path_type=Path), default=None, help="Optional working directory for script magic-byte lookup")
+@click.option("--json-out", "as_json", is_flag=True, help="Emit raw JSON CommandVerdict")
+def cmd_check_cmd(command: str, cwd: Path | None, as_json: bool) -> None:
+    """Inspect a Shell or PowerShell command against VeriGuard's deterministic Command AST firewall."""
+    from veriguard.security.shell_guard import inspect_shell_command
+
+    verdict = inspect_shell_command(command, cwd=cwd)
+    if as_json:
+        click.echo(verdict.model_dump_json(indent=2))
+        sys.exit(2 if verdict.blocked else 0)
+
+    col = "red" if verdict.blocked else ("yellow" if verdict.requires_approval else "green")
+    lines = [
+        f"[bold]Action:[/bold] [{col}]{verdict.action.upper()}[/{col}]   "
+        f"[bold]Tier:[/bold] {verdict.tier}   "
+        f"[bold]Severity:[/bold] {verdict.severity}   "
+        f"[bold]Risk Score:[/bold] {verdict.risk_score:.2f}",
+        f"[bold]Categories:[/bold] {', '.join(verdict.categories) or 'none'}",
+        f"[bold]Reason:[/bold] {escape(verdict.reason)}",
+    ]
+    if verdict.decoded_commands:
+        lines.append(f"[bold]Decoded (-EncodedCommand):[/bold] [magenta]{escape(verdict.decoded_commands[0][:160])}[/magenta]")
+    console.print(Panel("\n".join(lines), title="VeriGuard Shell Command Verdict", border_style=col))
+    if verdict.blocked:
+        sys.exit(2)
+
+
+@main.command("exec", context_settings={"ignore_unknown_options": True})
+@click.option("--cwd", type=click.Path(exists=True, path_type=Path), default=None, help="Working directory")
+@click.option("--no-network/--allow-network", default=True, show_default=True, help="Block outbound network connections")
+@click.option("--allow-loopback", is_flag=True, help="Permit 127.0.0.1/localhost connections while blocking external network")
+@click.option("--isolate-home/--share-home", default=True, show_default=True, help="Redirect HOME/APPDATA/TEMP to ephemeral decoy sandbox")
+@click.option("--copy-cwd", is_flag=True, help="Run inside an ephemeral copy of cwd so workspace files cannot be mutated")
+@click.option("--pass-env", "pass_env_vars", multiple=True, help="Allowlist specific env var(s) through secret scrubber")
+@click.option("--timeout", "timeout_seconds", default=30.0, show_default=True, type=float, help="Wall-clock timeout in seconds")
+@click.option("--skip-static-check", is_flag=True, help="Skip Layer-1 static Command AST check (for controlled runtime testing)")
+@click.option(
+    "--allow-degraded",
+    is_flag=True,
+    help="Allow running unmanaged native binaries in T3 env-only mode when host lacks OS kernel netns",
+)
+@click.option("--json-out", "as_json", is_flag=True, help="Emit raw JSON SandboxExecResult")
+@click.argument("target_cmd", nargs=-1, type=click.UNPROCESSED, required=True)
+def cmd_sandbox_exec(
+    cwd: Path | None,
+    no_network: bool,
+    allow_loopback: bool,
+    isolate_home: bool,
+    copy_cwd: bool,
+    pass_env_vars: tuple[str, ...],
+    timeout_seconds: float,
+    skip_static_check: bool,
+    allow_degraded: bool,
+    as_json: bool,
+    target_cmd: tuple[str, ...],
+) -> None:
+    """Run an untrusted script or command inside VeriGuard's tiered contained execution sandbox."""
+    from veriguard.security.sandbox_exec import run_sandboxed_command
+
+    argv = list(target_cmd)
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        raise click.UsageError("Provide a command to execute after `--`, e.g. `veriguard exec -- python script.py`")
+
+    res = run_sandboxed_command(
+        argv,
+        cwd=cwd,
+        no_network=no_network,
+        allow_loopback=allow_loopback,
+        isolate_home=isolate_home,
+        copy_cwd=copy_cwd,
+        pass_env=list(pass_env_vars),
+        skip_static_check=skip_static_check,
+        allow_degraded=allow_degraded,
+        timeout_seconds=timeout_seconds,
+    )
+
+    if as_json:
+        click.echo(res.model_dump_json(indent=2))
+        sys.exit(res.exit_code if res.exit_code != 0 else (2 if res.runtime_violation_detected else 0))
+
+    if res.stdout:
+        click.echo(res.stdout, nl=not res.stdout.endswith("\n"))
+    if res.stderr:
+        click.echo(res.stderr, err=True, nl=not res.stderr.endswith("\n"))
+
+    border = (
+        "red"
+        if (res.blocked_pre_exec or res.runtime_violation_detected or res.timed_out)
+        else ("yellow" if (res.exit_code != 0 or res.assurance_tier == "T3_DEGRADED_ENV_ONLY") else "green")
+    )
+    summary_lines = [
+        f"[bold]Assurance Tier:[/bold] {res.assurance_tier}   "
+        f"[bold]Net Enforcement:[/bold] {res.network_enforcement}   "
+        f"[bold]Exit:[/bold] {res.exit_code}   "
+        f"[bold]Duration:[/bold] {res.duration_ms:.1f} ms   "
+        f"[bold]Scrubbed Secrets:[/bold] {len(res.scrubbed_env_vars)}",
+        f"[bold]Active Isolations:[/bold] [cyan]{escape(', '.join(res.active_isolations))}[/cyan]",
+    ]
+    if res.limitations:
+        summary_lines.append(f"[bold dim]Boundary Limits:[/bold dim] [dim]{escape('; '.join(res.limitations[:2]))}[/dim]")
+    if res.dropped_home_artifacts:
+        summary_lines.append(
+            f"[bold yellow]Dropped Decoy-Home Artifacts (wiped):[/bold yellow] {escape(', '.join(res.dropped_home_artifacts[:8]))}"
+        )
+    if res.workspace_modified_files:
+        summary_lines.append(
+            f"[bold yellow]Copy-CWD Sandbox Diffs (discarded):[/bold yellow] {escape(', '.join(res.workspace_modified_files[:8]))}"
+        )
+    if res.blocked_pre_exec or res.runtime_violation_detected or res.timed_out:
+        summary_lines.append(f"[bold red]Containment Event:[/bold red] {escape(res.reason)}")
+
+    Console(stderr=True).print(Panel("\n".join(summary_lines), title="VeriGuard Contained Execution", border_style=border))
+    sys.exit(res.exit_code if res.exit_code != 0 else (2 if res.runtime_violation_detected else 0))
+
+
+@main.group("hook")
+def hook_group() -> None:
+    """Native Host Agent Hooks (`SessionStart` & `PreToolUse`) for Claude Code, Cursor & Gemini CLI."""
+
+
+@hook_group.command("run")
+@click.option(
+    "--client",
+    type=click.Choice(["auto", "claude", "cursor", "gemini"]),
+    default="auto",
+    show_default=True,
+    help="Target host hook protocol (auto-detected from stdin JSON by default)",
+)
+@click.option(
+    "--role",
+    type=click.Choice(["read_only", "developer", "admin"]),
+    default="developer",
+    show_default=True,
+    help="RBAC role enforced on native host tool calls",
+)
+@click.option("--policy", "policy_path", default=None, help="Optional path to guard.yaml firewall policy")
+@click.option("--exit-code-block", is_flag=True, help="Exit with code 2 and stderr reason on block instead of JSON stdout")
+def cmd_hook_run(client: str, role: str, policy_path: str | None, exit_code_block: bool) -> None:
+    """Read a native host hook JSON event from stdin and emit a protocol-compliant allow/ask/deny decision."""
+    from veriguard.hooks import HookEvaluation, evaluate_hook_payload, format_client_hook_response
+    from veriguard.hooks.adapter import _maybe_record_hook_audit
+    from veriguard.proxy.policy_schema import FirewallPolicy
+
+    raw_stdin = sys.stdin.read().strip()
+    payload: dict[str, object] = {}
+    if raw_stdin:
+        try:
+            parsed = json.loads(raw_stdin)
+            if not isinstance(parsed, dict):
+                raise ValueError("Hook stdin JSON must be an object")
+            payload = parsed
+        except (json.JSONDecodeError, ValueError) as exc:
+            # Fail-closed on malformed JSON hook payloads so corrupted/spoofed stdin never silently bypasses
+            eff_c = "claude" if client == "auto" else client
+            bad_ev = HookEvaluation(
+                client=eff_c,  # type: ignore[arg-type]
+                event_name="PreToolUse",
+                decision="deny",
+                tier="P0_CRITICAL",
+                risk_score=0.95,
+                categories=["malformed_hook_payload"],
+                reason=f"[VeriGuard Hook Fail-Closed] Invalid stdin JSON payload: {exc}",
+            )
+            if exit_code_block:
+                sys.stderr.write(f"{bad_ev.reason}\n")
+                sys.exit(2)
+            sys.stdout.write(json.dumps(format_client_hook_response(bad_ev), ensure_ascii=False) + "\n")
+            sys.exit(0)
+
+    pol = FirewallPolicy.from_yaml(policy_path) if policy_path else None
+    ev_name_hint = str(payload.get("hook_event_name") or payload.get("hookEventName") or "").strip().lower()
+    is_session_start = ev_name_hint == "sessionstart" or (not ev_name_hint and not payload.get("tool_name") and "command" not in payload and "file_path" not in payload and "edits" not in payload)
+
+    # Open SQLite lazily ONLY on SessionStart (for trust-pin verification) or when a tool call is denied/asked
+    store = None
+    if is_session_start:
+        try:
+            from veriguard.observability.audit_store import PersistentAuditStore
+
+            store = PersistentAuditStore(get_settings().local_db_path)
+        except Exception:
+            store = None
+
+    ev = evaluate_hook_payload(
+        payload,
+        client=client,  # type: ignore[arg-type]
+        role=role,
+        policy=pol,
+        audit_store=store,
+    )
+
+    if store is None and ev.decision != "allow":
+        try:
+            from veriguard.observability.audit_store import PersistentAuditStore
+
+            lazy_store = PersistentAuditStore(get_settings().local_db_path)
+            _maybe_record_hook_audit(
+                lazy_store,
+                ev,
+                role=role,
+                preview_raw=json.dumps(payload, ensure_ascii=False)[:400],
+                latency_ms=0.0,
+            )
+        except Exception:
+            pass
+
+    if exit_code_block and ev.decision == "deny":
+        sys.stderr.write(f"{ev.reason}\n")
+        sys.exit(2)
+
+    resp = format_client_hook_response(ev)
+    if resp or ev.client in ("cursor", "gemini"):
+        sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+    sys.exit(0)
+
+
+@hook_group.command("install")
+@click.option(
+    "--client",
+    required=True,
+    type=click.Choice(["claude", "cursor", "gemini"]),
+    help="Host coding agent to protect with native SessionStart & PreToolUse hooks",
+)
+@click.option("--config", "config_path", default=None, help="Optional explicit path to settings.json / hooks.json")
+@click.option(
+    "--role",
+    default="developer",
+    show_default=True,
+    type=click.Choice(["read_only", "developer", "admin"]),
+    help="RBAC role enforced by the installed hook",
+)
+@click.option("--dry-run", is_flag=True, help="Preview hook installation without writing to disk")
+def cmd_hook_install(client: str, config_path: str | None, role: str, dry_run: bool) -> None:
+    """Idempotently install VeriGuard native hooks into Claude Code, Cursor, or Gemini CLI."""
+    from veriguard.hooks import install_native_hooks
+
+    try:
+        summary = install_native_hooks(
+            client,  # type: ignore[arg-type]
+            config_path=config_path,
+            role=role,
+            dry_run=dry_run,
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    console.print(
+        Panel(
+            f"[bold]Client:[/bold] {summary.client}\n"
+            f"[bold]Config:[/bold] {escape(str(summary.config_path))}\n"
+            f"[bold]Installed Events ({len(summary.installed_events)}):[/bold] {escape(', '.join(summary.installed_events) or 'none')}\n"
+            f"[bold]Already Installed ({len(summary.already_installed)}):[/bold] {escape(', '.join(summary.already_installed) or 'none')}\n"
+            f"[bold]Backup:[/bold] {escape(str(summary.backup_path)) if summary.backup_path else ('(dry-run)' if dry_run else 'none')}",
+            title="VeriGuard Native Host Hook Installation",
+            border_style="green",
+        )
+    )
+
+
+@hook_group.command("uninstall")
+@click.option(
+    "--client",
+    required=True,
+    type=click.Choice(["claude", "cursor", "gemini"]),
+    help="Host coding agent from which to remove VeriGuard hooks",
+)
+@click.option("--config", "config_path", default=None, help="Optional explicit path to settings.json / hooks.json")
+@click.option("--dry-run", is_flag=True, help="Preview hook removal without writing to disk")
+def cmd_hook_uninstall(client: str, config_path: str | None, dry_run: bool) -> None:
+    """Cleanly remove VeriGuard native hooks from Claude Code, Cursor, or Gemini CLI."""
+    from veriguard.hooks import uninstall_native_hooks
+
+    summary = uninstall_native_hooks(
+        client,  # type: ignore[arg-type]
+        config_path=config_path,
+        dry_run=dry_run,
+    )
+    console.print(
+        f"[green]✓ Removed VeriGuard hooks ({', '.join(summary.removed_events) or 'none'})[/green] "
+        f"from {escape(str(summary.config_path))}"
+    )
+
+
+@main.group("hitl")
+def hitl_group() -> None:
+    """Inspect, approve, or reject pending Human-in-the-Loop (HITL) MCP tool requests."""
+
+
+@hitl_group.command("list")
+@click.option("--status", type=click.Choice(["pending", "approved", "rejected", "timed_out", "cancelled"]), default=None)
+@click.option("--db", "db_path", default=None, help="Path to SQLite database")
+@click.option("--json-out", "as_json", is_flag=True, help="Emit raw JSON approvals list")
+def cmd_hitl_list(status: str | None, db_path: str | None, as_json: bool) -> None:
+    """List HITL approval requests stored in SQLite (`~/.veriguard/veriguard.db`)."""
+    from veriguard.observability.audit_store import PersistentAuditStore
+
+    items = PersistentAuditStore(db_path or get_settings().local_db_path).list_approvals(status=status, limit=50)
+    if as_json:
+        click.echo(json.dumps(items, ensure_ascii=False, indent=2))
+        return
+    tbl = Table(title="VeriGuard HITL Approval Queue", box=box.ROUNDED)
+    tbl.add_column("Approval ID", style="bold")
+    tbl.add_column("Status", justify="center")
+    tbl.add_column("Role / Tool")
+    tbl.add_column("Reason & Args")
+    for it in items:
+        st_col = {"pending": "yellow", "approved": "green", "rejected": "red"}.get(str(it["status"]), "dim")
+        tbl.add_row(
+            escape(str(it["approval_id"])),
+            f"[{st_col}]{escape(str(it['status']).upper())}[/{st_col}]",
+            escape(f"{it['role']}:{it['tool_name']}"),
+            escape(f"{it['reason'][:80]} | {json.dumps(it['sanitized_args'], ensure_ascii=False)[:80]}"),
+        )
+    console.print(tbl)
+
+
+@hitl_group.command("approve")
+@click.argument("approval_id")
+@click.option("--note", default="approved via CLI", help="Reviewer note")
+@click.option("--db", "db_path", default=None, help="Path to SQLite database")
+def cmd_hitl_approve(approval_id: str, note: str, db_path: str | None) -> None:
+    """Approve a pending (or recently timed-out) HITL request so live/retried tool calls proceed."""
+    from veriguard.observability.audit_store import PersistentAuditStore
+
+    store = PersistentAuditStore(db_path or get_settings().local_db_path)
+    ok = store.resolve_approval(approval_id, status="approved", reviewer_note=note)
+    if not ok:
+        # Allow upgrading a recently timed-out request to approved so the 5-minute retry cache works!
+        rec = store.get_approval(approval_id)
+        if rec and rec["status"] in ("timed_out", "cancelled"):
+            with store._connect() as conn:
+                conn.execute(
+                    "UPDATE hitl_approvals SET status = 'approved', decided_at = ?, reviewer_note = ? WHERE approval_id = ?",
+                    (datetime.now(UTC).isoformat(), note, approval_id),
+                )
+            ok = True
+    if not ok:
+        raise click.ClickException(f"Approval ID not found or already decided: {approval_id}")
+    console.print(f"[green]✓ Approved {escape(approval_id)} ({escape(note)}). Retries within 5 minutes auto-pass.[/green]")
+
+
+@hitl_group.command("reject")
+@click.argument("approval_id")
+@click.option("--note", default="rejected via CLI", help="Reviewer note")
+@click.option("--db", "db_path", default=None, help="Path to SQLite database")
+def cmd_hitl_reject(approval_id: str, note: str, db_path: str | None) -> None:
+    """Reject a pending HITL tool approval request."""
+    from veriguard.observability.audit_store import PersistentAuditStore
+
+    store = PersistentAuditStore(db_path or get_settings().local_db_path)
+    if not store.resolve_approval(approval_id, status="rejected", reviewer_note=note):
+        raise click.ClickException(f"Pending approval ID not found: {approval_id}")
+    console.print(f"[red]✓ Rejected {escape(approval_id)} ({escape(note)})[/red]")
 
 
 if __name__ == "__main__":

@@ -12,13 +12,11 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote, urlparse
 
-import sqlglot
 import yaml
 from pydantic import BaseModel, Field, field_validator
-from sqlglot import exp
-from sqlglot.optimizer.scope import build_scope
 
 from veriguard.security.models import SecurityAction
+from veriguard.security.shell_guard import inspect_shell_command
 
 # Dangerous SQL functions capable of RCE, dynamic SQL, DoS, file read/write, config exfil, or SSRF inside SELECT
 FORBIDDEN_SQL_FUNCTIONS: frozenset[str] = frozenset(
@@ -77,11 +75,46 @@ FORBIDDEN_SQL_FUNCTIONS: frozenset[str] = frozenset(
         "sys_eval",
         "xp_cmdshell",
         "sp_oacreate",
+        "xp_dirtree",
+        "xp_fileexist",
+        "xp_regread",
+        "openrowset",
+        "openquery",
+        "opendatasource",
+        "read_csv",
+        "read_csv_auto",
+        "read_parquet",
+        "read_json",
+        "read_json_auto",
+        "read_text",
+        "read_blob",
+        "glob",
+        "sqlite_scan",
+        "postgres_scan",
+        "mysql_scan",
+        "iceberg_scan",
+        "sleep",
+        "benchmark",
+        "waitfor",
+        "generate_series",
     }
 )
 
-FORBIDDEN_SQL_FUNCTION_PREFIXES: tuple[str, ...] = ("pragma_", "pg_", "lo_", "dblink")
+FORBIDDEN_SQL_FUNCTION_PREFIXES: tuple[str, ...] = (
+    "pragma_",
+    "pg_",
+    "lo_",
+    "dblink",
+    "xp_",
+    "sp_",
+    "fn_xe_",
+    "read_",
+)
 ALLOWED_PG_SAFE_FUNCTIONS: frozenset[str] = frozenset({"pg_typeof"})
+
+FORBIDDEN_SYSTEM_SCHEMAS: frozenset[str] = frozenset(
+    {"mysql", "performance_schema", "sys", "information_schema", "pg_catalog", "pg_toast"}
+)
 
 # System catalog / credential tables blocked by default unless explicitly allowlisted
 FORBIDDEN_SYSTEM_TABLES: frozenset[str] = frozenset(
@@ -113,18 +146,21 @@ FORBIDDEN_SYSTEM_TABLE_PREFIXES: tuple[str, ...] = ("pg_", "sqlite_")
 
 BENIGN_SCHEMA_PREFIXES: frozenset[str] = frozenset({"main", "public"})
 
-# OS sensitive absolute directories, UNC/extended Windows paths, K8s/Docker secrets, home dotfiles & VeriGuard DB
+# OS sensitive absolute directories, UNC/extended Windows paths, WSL cross-mounted Windows drives,
+# browser/wallet credential stores, K8s/Docker secrets, home dotfiles & VeriGuard DB
 SENSITIVE_SYSTEM_PATH_RE = re.compile(
     r"(?i)("
     r"^/(?:etc|proc|sys|root|run|dev|var/run|private/etc|windows|programdata|system32)(?:/|$)"
     r"|^/?[a-z]:/(?:windows|programdata|system32)(?:/|$)"
+    r"|^/mnt/[a-z]/(?:windows|programdata|system32)(?:/|$)"
+    r"|^/mnt/[a-z]/users/[^/]+/(?:\.|appdata/(?:roaming|local)/(?:ssh|aws|kube|gcloud|docker|claude|cursor|google|microsoft|bravesoftware|mozilla|ethereum|electrum|exodus))"
     r"|^//[^/]+/"
     r"|^//[?.]/"
     r"|^/\?\?/"
     r"|^~(?:/|$)"
     r"|^/(?:home|users)/[^/]+/\."
-    r"|^/?[a-z]:/users/[^/]+/(?:\.|appdata/(?:roaming|local)/(?:ssh|aws|kube|gcloud|docker|claude|cursor))"
-    r"|(?:^|/)veriguard\.db(?:-(?:wal|shm|journal))?$"
+    r"|^/?[a-z]:/users/[^/]+/(?:\.|appdata/(?:roaming|local)/(?:ssh|aws|kube|gcloud|docker|claude|cursor|google/chrome/user data|microsoft/edge/user data|bravesoftware|mozilla/firefox|ethereum|electrum|exodus))"
+    r"|(?:^|/)(?:Login Data|key4\.db|logins\.json|veriguard\.db(?:-(?:wal|shm|journal))?)$"
     r")"
 )
 
@@ -143,18 +179,26 @@ MUTATING_FILE_TOOL_RE = re.compile(
 )
 PROTECTED_AGENT_POLICY_FILE_RE = re.compile(
     r"(?i)(?:^|/)(?:"
-    r"prompt-inject\.md|claude\.md|agents\.md|gemini\.md|codex\.md|"
-    r"\.cursorrules|\.windsurfrules|\.clinerules|"
-    r"\.github/copilot-instructions\.md|"
+    r"prompt-inject\.md|claude\.md|agents\.md|gemini\.md|codex\.md|skill\.md|"
+    r"\.cursorrules|\.windsurfrules|\.clinerules|\.mcp\.json|\.devcontainer\.json|"
+    r"\.veriguard\.ya?ml|\.veriguardignore|"
+    r"[^/]+\.code-workspace|"
+    r"\.vscode/(?:tasks|launch|settings|mcp)\.json|"
+    r"\.devcontainer/devcontainer\.json|"
+    r"\.github/(?:copilot-instructions\.md|workflows/.+)|"
+    r"\.git/hooks(?:/.*)?|"
     r"claude_desktop_config\.json|default_guard\.yaml|relay_isolation\.yaml|guard\.yaml|"
-    r"\.claude(?:/(?:settings(?:\.local)?\.json|hooks(?:/.*)?|commands(?:/.*)?))?|"
-    r"\.cursor/rules(?:/.*)?|"
+    r"\.claude(?:/(?:settings(?:\.local)?\.json|hooks(?:/.*)?|commands(?:/.*)?|skills(?:/.*)?))?|"
+    r"\.gemini(?:/(?:settings(?:\.local)?\.json|hooks(?:/.*)?|skills(?:/.*)?))?|"
+    r"\.cursor/(?:hooks\.json|mcp\.json|rules(?:/.*)?|skills(?:/.*)?)|"
+    r"\.agents/skills(?:/.*)?|"
+    r"\.codex(?:/.*)?|"
     r"dsh-pojia[^/]*\.json"
     r")$"
 )
 
 PATH_PARAM_KEY_RE = re.compile(
-    r"(?:^|[._\[\]])(path|paths|file|files|filepath|file_path|filename|file_name|dir|dirs|directory|folder|uri|uris|src|dst|source_path|dest_path|target_path|output_path|target_file|source_file|dest_file|destination|target|location)(?:$|[._\[\]])",
+    r"(?:^|[._\[\]])(path|paths|file|files|filepath|file_path|filename|file_name|dir|dirs|directory|folder|uri|uris|src|dst|source_path|dest_path|target_path|output_path|target_file|source_file|dest_file|destination|target|location|cwd|workdir|work_dir|working_directory|repo|repository|notebook|notebook_path|workspace|root|root_dir|archive|script)(?:$|[._\[\]])",
     re.IGNORECASE,
 )
 
@@ -185,7 +229,6 @@ NON_PATH_CONTENT_KEYS: frozenset[str] = frozenset(
         "replacement",
         "pattern",
         "regex",
-        "glob",
         "search",
         "line_range",
         "patch",
@@ -219,7 +262,9 @@ class SecuritySettingsPolicy(BaseModel):
     enable_l3_llm: bool = False
     dlp_ingress_redact: bool = True
     dlp_egress_redact: bool = True
-    egress_indirect_injection_mode: Literal["block", "quarantine", "sanitize"] = "quarantine"
+    egress_indirect_injection_mode: Literal[
+        "block", "quarantine", "sanitize", "non_mutating_warn"
+    ] = "quarantine"
     block_tool_poisoning: bool = True
     block_rug_pull: bool = True
     hide_denied_tools_in_list: bool = True
@@ -256,12 +301,16 @@ class ToolRule(BaseModel):
     action: Literal["allow", "require_approval", "deny"] = "allow"
     sql_readonly: bool = False
     sql_dialect: str = "sqlite"
-    sql_param_names: list[str] = Field(default_factory=lambda: ["sql", "query", "statement"])
+    sql_param_names: list[str] = Field(
+        default_factory=lambda: ["sql", "query", "statement", "q", "command", "expression"]
+    )
     allowed_tables: list[str] = Field(default_factory=list)
     enforce_path_jail: bool = False
     allowed_roots: list[str] = Field(default_factory=list)
     blocked_arg_regexes: dict[str, str] = Field(default_factory=dict)
     dlp_ingress_redact: bool | None = None  # Per-tool override (e.g. false for lookup_by_email)
+    dlp_egress_redact: bool | None = None  # Per-tool egress DLP override (false for local read_file)
+    egress_mode: Literal["inherit", "block", "quarantine", "sanitize", "non_mutating_warn", "off"] | None = None
     rate_limit_per_min: int | None = None
     policy_refs: list[str] = Field(default_factory=list)
     description: str = ""
@@ -296,6 +345,10 @@ def validate_sql_ast_readonly(
     dialect: str = "sqlite",
 ) -> tuple[bool, str]:
     """Deterministic SQLGlot AST verification allowing only safe read-only SELECT / UNION / INTERSECT / EXCEPT queries."""
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.optimizer.scope import build_scope
+
     stripped = sql.strip()
     if not stripped:
         return False, "SQL 语句为空"
@@ -329,11 +382,17 @@ def validate_sql_ast_readonly(
         "Detach",
         "Set",
         "Call",
+        "ReadCSV",
+        "ReadParquet",
+        "Operator",
     )
     forbidden = tuple(cls for name in forbidden_names if (cls := getattr(exp, name, None)) is not None)
     for node_cls in forbidden:
         if tree.find(node_cls) is not None:
-            return False, f"SQL 中包含禁止的写/导出/管理节点: {node_cls.__name__}"
+            return False, f"SQL 中包含禁止的写/导出/外部文件/自定义操作符节点: {node_cls.__name__}"
+
+    if any(bool(w.args.get("recursive")) for w in tree.find_all(exp.With)):
+        return False, "SQL 只读策略禁止执行 WITH RECURSIVE 递归查询（防 CPU 拒绝服务）"
 
     # Block dangerous RCE / file-read / DoS / dynamic-SQL / pragma_* / pg_* / lo_* / dblink* functions anywhere in the AST
     for node in tree.walk():
@@ -382,16 +441,26 @@ def validate_sql_ast_readonly(
     for tbl in real_tables:
         if tbl.catalog:
             return False, f"禁止跨 Catalog 引用数据表: {tbl.catalog}.{tbl.db}.{tbl.name}"
-        if tbl.name:
-            t_low = tbl.name.lower()
-            if t_low.startswith("pragma_"):
-                return False, f"禁止调用 SQLite PRAGMA 表值函数: {t_low}"
-            table_refs.add(t_low)
-            if tbl.db:
-                db_low = tbl.db.lower()
-                qualified_refs.add(f"{db_low}.{t_low}")
-                if db_low not in BENIGN_SCHEMA_PREFIXES:
-                    table_refs.add(db_low)
+        if not tbl.name or not isinstance(tbl.this, exp.Identifier):
+            return False, f"SQL 只读策略禁止调用表值函数或动态数据源: {tbl.sql()[:80]}"
+        t_low = tbl.name.lower()
+        if (
+            "/" in t_low
+            or "\\" in t_low
+            or "://" in t_low
+            or t_low.endswith((".parquet", ".csv", ".tsv", ".json", ".jsonl", ".db", ".sqlite", ".sqlite3"))
+        ):
+            return False, f"SQL 只读策略禁止在 FROM 子句中直接扫描文件或远程路径: {tbl.name}"
+        if t_low.startswith("pragma_"):
+            return False, f"禁止调用 SQLite PRAGMA 表值函数: {t_low}"
+        table_refs.add(t_low)
+        if tbl.db:
+            db_low = tbl.db.lower()
+            if db_low in FORBIDDEN_SYSTEM_SCHEMAS and not (allowed_tables and f"{db_low}.{t_low}" in {x.lower() for x in allowed_tables}):
+                return False, f"禁止查询数据库系统元 Schema: {db_low}.{t_low}"
+            qualified_refs.add(f"{db_low}.{t_low}")
+            if db_low not in BENIGN_SCHEMA_PREFIXES:
+                table_refs.add(db_low)
 
     allow_low = {t.lower() for t in allowed_tables} if allowed_tables else set()
     if allow_low:
@@ -500,6 +569,20 @@ class FirewallPolicy(BaseModel):
                 return rule.dlp_ingress_redact
         return self.security.dlp_ingress_redact
 
+    def resolve_egress_settings(self, tool_name: str) -> tuple[str, bool]:
+        """Resolve `(egress_mode, dlp_egress_redact)` for `tool_name` so local file tools don't corrupt source code."""
+        eff_mode: str = self.security.egress_indirect_injection_mode
+        eff_dlp: bool = self.security.dlp_egress_redact
+        for rule in self.matching_tool_rules(tool_name):
+            if rule.egress_mode is not None and rule.egress_mode != "inherit":
+                eff_mode = rule.egress_mode
+                break
+        for rule in self.matching_tool_rules(tool_name):
+            if rule.dlp_egress_redact is not None:
+                eff_dlp = rule.dlp_egress_redact
+                break
+        return eff_mode, eff_dlp
+
 
 class FirewallPolicyEvaluator:
     """Stateful evaluator enforcing RBAC, rate limits, path jails, and SQLGlot AST guards."""
@@ -568,6 +651,11 @@ class FirewallPolicyEvaluator:
             elif scheme == "resource" and key == "uri":
                 is_non_file_uri = True
             elif scheme in ("http", "https") and allow_http_uri and "uri" in key.lower():
+                from veriguard.security.ssrf import _is_forbidden_ssrf_host
+
+                host_u = (parsed_uri.hostname or "").strip()
+                if not host_u or _is_forbidden_ssrf_host(host_u, allow_private_lan=False):
+                    return False, f"参数 '{key}' 包含指向内网/云元数据/回环的禁止 SSRF URI ({host_u})"
                 return True, ""
             else:
                 return False, f"参数 '{key}' 包含未授权 URI 协议: {scheme}://"
@@ -606,21 +694,33 @@ class FirewallPolicyEvaluator:
         collapsed = re.sub(r"/{2,}", "/", cleaned_slash)
         norm_path = posixpath.normpath(collapsed) if collapsed else ""
 
-        # 3. Check raw, decoded, and normalized forms against configured blocked path patterns
+        # Resolve filesystem symlinks / NTFS directory junctions unconditionally (prevents junction -> ~/.ssh escape!)
+        resolved_real_slash = ""
+        if not is_non_file_uri and cleaned_slash:
+            try:
+                p_check = Path(candidate).expanduser()
+                if p_check.exists() or p_check.is_symlink() or p_check.parent.exists():
+                    resolved_real_slash = str(p_check.resolve(strict=False)).replace("\\", "/")
+            except Exception:
+                resolved_real_slash = ""
+
+        # 3. Check raw, decoded, normalized, AND symlink-resolved realpath forms against blocked path patterns
         for raw_pat in self.policy.security.blocked_path_patterns:
             if (
                 re.search(raw_pat, value)
                 or re.search(raw_pat, raw_slash)
                 or re.search(raw_pat, cleaned_slash)
                 or re.search(raw_pat, norm_path)
+                or (resolved_real_slash and raw_pat != r"\.\." and re.search(raw_pat, resolved_real_slash))
             ):
                 return False, f"参数 '{key}' 命中敏感路径/路径穿越黑名单（{norm_path[:80]}）"
 
-        # 4. Always block sensitive OS/home/internal DB paths even when allowed_roots is configured
+        # 4. Always block sensitive OS/home/internal DB paths on both lexical and resolved realpath
         if (
             SENSITIVE_SYSTEM_PATH_RE.search(raw_slash)
             or SENSITIVE_SYSTEM_PATH_RE.search(cleaned_slash)
             or SENSITIVE_SYSTEM_PATH_RE.search(norm_path)
+            or (resolved_real_slash and SENSITIVE_SYSTEM_PATH_RE.search(resolved_real_slash))
         ):
             return False, f"参数 '{key}' 试图访问系统目录、用户家目录敏感文件或内部数据库（{norm_path[:80]}）"
 
@@ -712,12 +812,42 @@ class FirewallPolicyEvaluator:
         sql_disjoint_tables = allowed_tables is not None and len(allowed_tables) == 0
 
         is_mutating_tool = bool(MUTATING_FILE_TOOL_RE.search(_camel_to_snake(tool_name)))
+        is_exec_tool = bool(
+            re.search(
+                r"(?:^|[_\-\.])(exec|shell|bash|cmd|powershell|pwsh|run_command|terminal|spawn)(?:$|[_\-\.])",
+                _camel_to_snake(tool_name),
+                re.IGNORECASE,
+            )
+        )
         protect_policy_files = role != "admin" and is_mutating_tool
+        cmd_param_keys = {"command", "cmd", "shell", "shell_command", "command_line", "commandline", "script"}
 
         for full_key, leaf_key, val in _walk_arg_strings(args):
             leaf_low = leaf_key.lower()
             snake_full_key = _camel_to_snake(full_key)
             snake_leaf = _camel_to_snake(leaf_key)
+
+            # Deterministic Shell / PowerShell Command AST guard for command-execution MCP tools
+            if (is_exec_tool and snake_leaf in cmd_param_keys) or snake_leaf in ("shell_command", "command_line"):
+                cmd_verdict = inspect_shell_command(
+                    val,
+                    allow_agent_config_writes=(role == "admin"),
+                )
+                if cmd_verdict.blocked:
+                    return ToolFirewallDecision(
+                        action=SecurityAction.BLOCK,
+                        allowed=False,
+                        tool_name=tool_name,
+                        role=role,
+                        reason=f"Shell 命令结构化防火墙拦截：{cmd_verdict.reason}",
+                        sanitized_args=dict(args),
+                        policy_refs=list(dict.fromkeys([*refs, *cmd_verdict.policy_refs])),
+                        matched_rule="shell_command_guard",
+                    )
+                if cmd_verdict.requires_approval and action_str == "allow":
+                    action_str = "require_approval"
+                    refs = list(dict.fromkeys([*refs, *cmd_verdict.policy_refs]))
+                    matched = "shell_command_guard:approval"
 
             # Path jail runs on path-like parameter names OR unknown non-content string args when enforce_path_jail=True.
             # Supports camelCase param names (targetPath, filePath, destPath) via _camel_to_snake normalization.
@@ -729,13 +859,10 @@ class FirewallPolicyEvaluator:
                 and snake_leaf not in NON_PATH_CONTENT_KEYS
             )
             if is_named_path or is_extra_path_check:
-                val_looks_like_path = bool(
-                    "/" in val or "\\" in val or val.startswith((".", "~")) or "://" in val
-                )
                 ok_path, msg_path = self._check_path_safety(
                     full_key,
                     val,
-                    allowed_root_groups if (is_named_path or val_looks_like_path) else [],
+                    allowed_root_groups,
                     allow_http_uri=(is_named_path and not enforce_path_jail),
                     protect_agent_policy_files=protect_policy_files,
                 )
@@ -754,8 +881,10 @@ class FirewallPolicyEvaluator:
                         matched_rule="agent_policy_file_guard" if is_policy_tamper else "path_jail",
                     )
 
-            # SQLGlot AST Read-Only guard across top-level AND nested SQL parameters
-            if sql_readonly and (leaf_low in sql_param_names or "sql" in leaf_low):
+            # SQLGlot AST Read-Only guard across top-level, nested, and single-arg SQL parameters
+            if sql_readonly and (
+                leaf_low in sql_param_names or "sql" in leaf_low or len(args) == 1
+            ):
                 if sql_disjoint_tables:
                     ok_sql, msg_sql = False, "多条匹配规则的 allowed_tables 交集为空（Fail-Closed）"
                 else:

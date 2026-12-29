@@ -93,6 +93,21 @@ class HITLApprovalBroker:
         policy_refs: list[str],
         timeout_seconds: float | None = None,
     ) -> ApprovalDecision:
+        # Check 5-minute approval cache first so post-timeout IDE retries execute immediately once approved!
+        cached_apr = await asyncio.to_thread(
+            self.audit_store.find_recent_approved_hitl,
+            role=role,
+            tool_name=tool_name,
+            sanitized_args=sanitized_args,
+        )
+        if cached_apr is not None:
+            return ApprovalDecision(
+                approval_id=str(cached_apr["approval_id"]),
+                approved=True,
+                status="approved",
+                reviewer_note=str(cached_apr.get("reviewer_note") or "cached_approval"),
+            )
+
         approval_id = await asyncio.to_thread(
             self.submit_request,
             session_id=session_id,
@@ -143,7 +158,7 @@ class HITLApprovalBroker:
                 approval_id=approval_id,
                 approved=False,
                 status="timed_out",
-                reviewer_note="HITL 审批超时，防火墙按 Fail-Closed 策略自动拒绝",
+                reviewer_note=f"HITL 审批超时（单号 {approval_id}，可执行 `veriguard hitl approve {approval_id}` 后重试）",
             )
         except asyncio.CancelledError:
             await asyncio.to_thread(

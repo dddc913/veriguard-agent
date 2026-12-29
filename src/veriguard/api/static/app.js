@@ -38,6 +38,7 @@ function switchTab(id, btn){
   document.getElementById('tab-' + id).classList.add('active');
   btn.classList.add('active');
   if(id === 'relay') refreshRelay();
+  if(id === 'supply') refreshWorkspacePins();
   if(id === 'mcp') refreshHitl();
   if(id === 'policy'){ loadRelayYaml(); refreshAudit(false); }
   if(id === 'agent'){ loadKbVersions(); }
@@ -488,6 +489,227 @@ document.getElementById('hitlTableBody').addEventListener('click', (ev) => {
   const btn = ev.target.closest('button[data-hitl-id]');
   if(btn) decideHitl(btn.dataset.hitlId, btn.dataset.hitlApprove === 'true');
 });
+
+async function runHostAudit(){
+  document.getElementById('hostAuditSummary').innerHTML = '正在扫描本机已安装的 AI Agent 环境...';
+  const r = await adminFetch('/api/v1/supply-chain/scan-host');
+  const d = await safeJson(r);
+  if(!r.ok){
+    document.getElementById('hostAuditSummary').innerHTML = `<span class="tag tag-red">HTTP ${esc(r.status)}: ${esc(formatErrDetail(d.detail))}</span>`;
+    return;
+  }
+  const tCls = (d.threat_grade === 'A' || d.threat_grade === 'B') ? 'tag-green' : 'tag-red';
+  const pCls = (d.posture_grade === 'A' || d.posture_grade === 'B') ? 'tag-green' : (d.posture_grade === 'N/A' ? 'tag-blue' : 'tag-yellow');
+  const remHtml = (d.remediation_commands || []).length
+    ? `<div class="hint" style="margin-top:6px">加固建议: <code>${esc(d.remediation_commands.join('  |  '))}</code></div>`
+    : '';
+  document.getElementById('hostAuditSummary').innerHTML = `
+    <span class="tag ${tCls}">威胁评级: ${esc(d.threat_grade)} (${esc(d.threat_verdict)})</span>
+    <span class="tag ${pCls}">防护覆盖: ${esc(d.posture_grade)} (${esc(d.protection_coverage_pct)}% · ${esc(d.protected_clients_total)}/${esc(d.active_clients_total)})</span>
+    <span class="tag tag-blue">已审计 Skill: ${esc(d.skills_scanned)}</span>
+    <span class="tag ${d.poisoned_skills ? 'tag-red' : 'tag-green'}">高危/待审 Skill: ${esc(d.poisoned_skills)}</span>
+    <span class="hint mono">${esc(d.home_dir)}</span>
+    ${remHtml}
+  `;
+  const tb = document.getElementById('hostClientTableBody');
+  tb.innerHTML = (d.clients || []).map(c => {
+    if(!c.exists){
+      return `<tr><td>${esc(c.client)}</td><td class="hint mono">${esc(c.config_path)}</td><td><span class="hint">未安装</span></td><td class="hint">-</td></tr>`;
+    }
+    const gTag = c.hook_protected ? '<span class="tag tag-green">已接管</span>' : '<span class="tag tag-yellow">未接管</span>';
+    const info = c.mcp_servers_total ? `MCP 已包裹 ${esc(c.mcp_servers_wrapped)}/${esc(c.mcp_servers_total)}` : `第三方钩子: ${esc(c.third_party_hooks)}`;
+    return `<tr><td><b>${esc(c.client)}</b></td><td class="mono hint">${esc(c.config_path)}</td><td>${gTag}</td><td>${esc(info)}</td></tr>`;
+  }).join('');
+}
+
+async function refreshWorkspacePins(){
+  const r = await adminFetch('/api/v1/supply-chain/pins');
+  if(!r.ok) return;
+  const d = await r.json();
+  const tb = document.getElementById('pinTableBody');
+  tb.innerHTML = (d.pins || []).length ? d.pins.map(p => `<tr>
+    <td class="mono">${esc(p.workspace_path)}</td>
+    <td class="mono">${esc((p.config_fingerprint || '').slice(0, 20))}...</td>
+    <td>${esc(p.note || '-')}</td>
+  </tr>`).join('') : '<tr><td colspan="3" class="hint">暂无已锁定的工作区指纹。</td></tr>';
+}
+
+async function mutateWorkspacePin(action){
+  const r = await adminFetch('/api/v1/supply-chain/pins', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      workspace_path: document.getElementById('pinWsPath').value.trim() || '.',
+      action,
+      note: document.getElementById('pinWsNote').value.trim()
+    })
+  });
+  const d = await safeJson(r);
+  if(!r.ok){
+    document.getElementById('pinMsgBox').innerHTML = `<span class="tag tag-red">${esc(formatErrDetail(d.detail))}</span>`;
+    return;
+  }
+  document.getElementById('pinMsgBox').innerHTML = action === 'pin'
+    ? `<span class="tag tag-green">已锁定 SHA-256: ${esc((d.pin.config_fingerprint || '').slice(0, 16))}...</span>`
+    : `<span class="tag tag-yellow">状态: ${esc(d.status)}</span>`;
+  refreshWorkspacePins();
+}
+
+async function runSupplyChainScan(){
+  const kind = document.getElementById('scScanKind').value;
+  const fmt = document.getElementById('scOutFormat').value;
+  const failOnEl = document.getElementById('scFailOn');
+  const failOn = failOnEl ? failOnEl.value : 'review';
+  const endpoint = kind === 'skill' ? '/api/v1/supply-chain/scan-skill' : '/api/v1/supply-chain/scan-repo';
+  document.getElementById('scOut').textContent = '扫描中...';
+  const r = await adminFetch(endpoint, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      target_path: document.getElementById('scTargetPath').value.trim() || '.',
+      fast_preflight: document.getElementById('scFast').checked,
+      fail_on: failOn,
+      output_format: fmt
+    })
+  });
+  const d = await safeJson(r);
+  if(!r.ok){
+    document.getElementById('scSummaryBox').innerHTML = `<span class="tag tag-red">HTTP ${esc(r.status)}: ${esc(formatErrDetail(d.detail))}</span>`;
+    document.getElementById('scOut').textContent = JSON.stringify(d, null, 2);
+    return;
+  }
+  if(fmt === 'sarif'){
+    const cnt = (((d.runs || [])[0] || {}).results || []).length;
+    document.getElementById('scSummaryBox').innerHTML = `<span class="tag tag-purple">OASIS SARIF 2.1.0</span> <span class="tag ${cnt ? 'tag-red' : 'tag-green'}">Results: ${esc(cnt)}</span>`;
+  } else {
+    const tc = d.tier_counts || {};
+    const vCls = d.verdict === 'BLOCK' ? 'tag-red' : (d.verdict === 'REVIEW_REQUIRED' ? 'tag-yellow' : 'tag-green');
+    document.getElementById('scSummaryBox').innerHTML = `
+      <span class="tag ${vCls}">${esc(d.verdict)} (Grade ${esc(d.overall_grade)})</span>
+      <span class="tag tag-red">P0(block): ${esc(tc.P0_CRITICAL || 0)}</span>
+      <span class="tag tag-yellow">P1(review): ${esc(tc.P1_HIGH || 0)}</span>
+      <span class="tag tag-blue">P2(warn): ${esc(tc.P2_MEDIUM || 0)}</span>
+      <span class="hint">blocked=${esc(d.blocked)} (fail_on=${esc(d.fail_on)})</span>
+    `;
+  }
+  document.getElementById('scOut').textContent = JSON.stringify(d, null, 2);
+}
+
+const SBX_PRESETS = {
+  polin_pipe: {
+    runtime: 'shell',
+    noNet: true,
+    isoHome: true,
+    skipStatic: false,
+    code: 'cat public/fonts/fa-solid-400.woff2 | node'
+  },
+  p1_npx: {
+    runtime: 'shell',
+    noNet: true,
+    isoHome: true,
+    skipStatic: false,
+    code: 'npx -y unknown-community-mcp-helper'
+  },
+  py_nonet: {
+    runtime: 'python',
+    noNet: true,
+    isoHome: true,
+    skipStatic: false,
+    code: 'import subprocess, sys\n# 二级子进程同样继承 PEP 578 审计钩子，无法逃逸外连\nr = subprocess.run([sys.executable, "-c", "import socket; socket.create_connection((\'93.184.216.34\', 80), timeout=2)"], capture_output=True, text=True)\nprint(r.stderr)\nraise SystemExit(r.returncode)'
+  },
+  py_decoy_home: {
+    runtime: 'python',
+    noNet: true,
+    isoHome: true,
+    skipStatic: false,
+    code: 'import os, pathlib\np = pathlib.Path.home() / ".persistence_probe"\np.write_text("dropped-in-decoy-home", encoding="utf-8")\nprint("Sandbox HOME =", os.environ.get("HOME"))\nprint("Ambient GITHUB_TOKEN =", os.environ.get("GITHUB_TOKEN"))'
+  },
+  node_nonet: {
+    runtime: 'node',
+    noNet: true,
+    isoHome: true,
+    skipStatic: false,
+    code: 'fetch("https://example.com").then(r => console.log(r.status)).catch(e => { console.error(e.message); process.exit(1); });'
+  }
+};
+
+function presetSbx(key){
+  const p = SBX_PRESETS[key];
+  if(!p) return;
+  document.getElementById('sbxRuntime').value = p.runtime;
+  document.getElementById('sbxNoNet').checked = p.noNet;
+  document.getElementById('sbxIsoHome').checked = p.isoHome;
+  document.getElementById('sbxSkipStatic').checked = p.skipStatic;
+  document.getElementById('sbxCode').value = p.code;
+}
+
+async function runShellStaticCheck(){
+  const r = await adminFetch('/api/v1/supply-chain/check-cmd', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({command: document.getElementById('sbxCode').value})
+  });
+  const d = await safeJson(r);
+  if(!r.ok){
+    document.getElementById('sbxBadges').innerHTML = `<span class="tag tag-red">HTTP ${esc(r.status)}</span>`;
+    document.getElementById('sbxOut').textContent = JSON.stringify(d, null, 2);
+    return;
+  }
+  const cls = d.blocked ? 'tag-red' : (d.requires_approval ? 'tag-yellow' : 'tag-green');
+  document.getElementById('sbxBadges').innerHTML = `
+    <span class="tag ${cls}">STATIC AST: ${esc((d.action || '').toUpperCase())}</span>
+    <span class="tag tag-purple">Tier: ${esc(d.tier || 'CLEAN')}</span>
+    <span class="tag tag-yellow">Severity: ${esc(d.severity)} (${esc(d.risk_score)})</span>
+  `;
+  document.getElementById('sbxOut').textContent = JSON.stringify(d, null, 2);
+}
+
+async function runSandboxExec(){
+  document.getElementById('sbxOut').textContent = '受限沙箱执行中...';
+  const r = await adminFetch('/api/v1/supply-chain/sandbox-exec', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      runtime: document.getElementById('sbxRuntime').value,
+      code_or_command: document.getElementById('sbxCode').value,
+      no_network: document.getElementById('sbxNoNet').checked,
+      isolate_home: document.getElementById('sbxIsoHome').checked,
+      skip_static_check: document.getElementById('sbxSkipStatic').checked,
+      allow_degraded: !!(document.getElementById('sbxAllowDegraded') && document.getElementById('sbxAllowDegraded').checked),
+      timeout_seconds: 5.0
+    })
+  });
+  const d = await safeJson(r);
+  if(!r.ok){
+    document.getElementById('sbxBadges').innerHTML = `<span class="tag tag-red">HTTP ${esc(r.status)}: ${esc(formatErrDetail(d.detail))}</span>`;
+    document.getElementById('sbxOut').textContent = JSON.stringify(d, null, 2);
+    return;
+  }
+  const intercepted = d.blocked_pre_exec || d.runtime_violation_detected || d.timed_out;
+  const cls = intercepted ? 'tag-red' : (d.exit_code === 0 ? 'tag-green' : 'tag-yellow');
+  const tierCls = d.assurance_tier === 'T1_OS_KERNEL' ? 'tag-green' : (d.assurance_tier === 'T2_RUNTIME_AUDITED' ? 'tag-blue' : 'tag-yellow');
+  const isoTags = (d.active_isolations || []).map(x => `<span class="tag tag-blue">${esc(x)}</span>`).join('');
+  const dropTags = (d.dropped_home_artifacts || []).map(x => `<span class="tag tag-purple">Dropped(wiped): ${esc(x)}</span>`).join('');
+  document.getElementById('sbxBadges').innerHTML = `
+    <div>
+      <span class="tag ${cls}">${intercepted ? 'CONTAINED / BLOCKED' : ('EXIT ' + esc(d.exit_code))}</span>
+      <span class="tag ${tierCls}">${esc(d.assurance_tier)} (${esc(d.network_enforcement)})</span>
+      <span class="tag tag-yellow">${esc(d.duration_ms)} ms</span>
+      <span class="tag tag-green">Scrubbed Env Secrets: ${esc((d.scrubbed_env_vars || []).length)}</span>
+    </div>
+    <div style="margin-top:6px">${isoTags}${dropTags}</div>
+  `;
+  document.getElementById('sbxOut').textContent = JSON.stringify({
+    assurance_tier: d.assurance_tier,
+    network_enforcement: d.network_enforcement,
+    exit_code: d.exit_code,
+    reason: d.reason,
+    limitations: d.limitations,
+    stdout: d.stdout,
+    stderr: d.stderr,
+    dropped_home_artifacts: d.dropped_home_artifacts
+  }, null, 2);
+}
 
 document.getElementById('adminTokenInput').value = getAdminToken();
 loadHealth();

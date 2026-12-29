@@ -100,7 +100,14 @@ class _StreamingDlpRedactor:
                 cut = idx + 1
 
         if cut <= 0:
-            # No whitespace boundary before max_cut: hold a single contiguous token up to max_token_hold
+            # Fallback to JSON structural closes & CJK punctuation boundaries (which never appear inside secrets/tokens)
+            for sep in ("，", "。", "；", "、", "！", "？", "）", "】", '"', ",", "}", "]"):
+                idx = self._buf.rfind(sep, 0, max_cut + 1)
+                if idx > cut:
+                    cut = idx + 1
+
+        if cut <= 0:
+            # No safe boundary before max_cut: hold a single contiguous token up to max_token_hold
             if len(self._buf) <= self.max_token_hold:
                 return ""
             cut = max_cut
@@ -125,33 +132,75 @@ class _StreamingDlpRedactor:
         return out
 
 
-def _extract_anthropic_block_strings(blk: Any, parts: list[str], *, depth: int = 0) -> None:
-    if depth > 6 or len(parts) >= 128:
+_BINARY_MEDIA_BLOCK_TYPES = frozenset(
+    {"image", "image_url", "input_image", "audio", "input_audio", "video", "file"}
+)
+
+
+def _is_binary_media_block(blk: dict[str, Any]) -> bool:
+    btype = str(blk.get("type", "")).lower()
+    if btype in _BINARY_MEDIA_BLOCK_TYPES:
+        return True
+    if "image_url" in blk or "input_audio" in blk:
+        return True
+    if btype == "document":
+        src = blk.get("source")
+        if isinstance(src, dict):
+            src_type = str(src.get("type", "")).lower()
+            mtype = str(src.get("media_type", "")).lower()
+            if src_type == "base64" and not mtype.startswith("text/"):
+                return True
+    return False
+
+
+def _extract_anthropic_block_strings(
+    blk: Any,
+    parts: list[str],
+    *,
+    depth: int = 0,
+    wrap_thinking: bool = True,
+    include_tool_results: bool = True,
+) -> None:
+    if depth > 8 or len(parts) >= 512:
         return
     if isinstance(blk, str):
         if blk.strip():
             parts.append(blk)
         return
     if isinstance(blk, list):
-        for item in blk[:64]:
-            _extract_anthropic_block_strings(item, parts, depth=depth + 1)
+        for item in blk[:256]:
+            _extract_anthropic_block_strings(
+                item,
+                parts,
+                depth=depth + 1,
+                wrap_thinking=wrap_thinking,
+                include_tool_results=include_tool_results,
+            )
         return
     if not isinstance(blk, dict):
         return
+    if _is_binary_media_block(blk):
+        return
 
     btype = blk.get("type")
-    if btype in ("text", "thinking"):
-        # Inspect text AND thinking independently; wrap structured thinking blocks so CoT/prefill guards see them
-        txt_val = blk.get("text")
+    if btype in ("text", "thinking", "input_text"):
+        txt_val = blk.get("text") or blk.get("input_text")
         if isinstance(txt_val, str) and txt_val.strip():
             parts.append(txt_val)
         think_val = blk.get("thinking")
         if isinstance(think_val, str) and think_val.strip():
-            parts.append(f"<thinking>{think_val}</thinking>")
+            parts.append(f"<thinking>{think_val}</thinking>" if wrap_thinking else think_val)
     elif btype == "tool_use":
         parts.append(f"{blk.get('name', '')} {json.dumps(blk.get('input', {}), ensure_ascii=False)}")
     elif btype == "tool_result":
-        _extract_anthropic_block_strings(blk.get("content"), parts, depth=depth + 1)
+        if include_tool_results:
+            _extract_anthropic_block_strings(
+                blk.get("content"),
+                parts,
+                depth=depth + 1,
+                wrap_thinking=wrap_thinking,
+                include_tool_results=include_tool_results,
+            )
     elif btype in ("document", "search_result"):
         for fld in ("title", "context", "text"):
             val = blk.get(fld)
@@ -161,14 +210,79 @@ def _extract_anthropic_block_strings(blk: Any, parts: list[str], *, depth: int =
         if isinstance(src, dict):
             if isinstance(src.get("data"), str) and src["data"].strip():
                 parts.append(src["data"])
-            _extract_anthropic_block_strings(src.get("content"), parts, depth=depth + 1)
-        _extract_anthropic_block_strings(blk.get("content"), parts, depth=depth + 1)
+            _extract_anthropic_block_strings(
+                src.get("content"),
+                parts,
+                depth=depth + 1,
+                wrap_thinking=wrap_thinking,
+                include_tool_results=include_tool_results,
+            )
+        _extract_anthropic_block_strings(
+            blk.get("content"),
+            parts,
+            depth=depth + 1,
+            wrap_thinking=wrap_thinking,
+            include_tool_results=include_tool_results,
+        )
     else:
-        # Fail-closed string extraction for any unrecognized content block types
+        # Fail-closed string extraction for unrecognized text-bearing content blocks (excluding binary/base64 media)
         for k, v in blk.items():
-            if k in ("type", "id", "tool_use_id", "media_type", "cache_control"):
+            if k in ("type", "id", "tool_use_id", "media_type", "cache_control", "signature"):
                 continue
-            _extract_anthropic_block_strings(v, parts, depth=depth + 1)
+            _extract_anthropic_block_strings(
+                v,
+                parts,
+                depth=depth + 1,
+                wrap_thinking=wrap_thinking,
+                include_tool_results=include_tool_results,
+            )
+
+
+def _count_media_blocks(blk: Any, *, depth: int = 0) -> int:
+    if depth > 6:
+        return 0
+    if isinstance(blk, list):
+        return sum(_count_media_blocks(item, depth=depth + 1) for item in blk[:256])
+    if isinstance(blk, dict):
+        if _is_binary_media_block(blk):
+            return 1
+        if blk.get("type") == "tool_result":
+            return _count_media_blocks(blk.get("content"), depth=depth + 1)
+    return 0
+
+
+def extract_untrusted_tool_outputs(
+    messages: list[dict[str, Any]],
+) -> tuple[list[tuple[str, str]], int]:
+    """Extract `(tool_label, text)` pairs from `role=tool`/`function` & `tool_result` blocks, plus binary media count."""
+    tool_outputs: list[tuple[str, str]] = []
+    media_count = 0
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", "user")).lower()
+        content = msg.get("content", "")
+        media_count += _count_media_blocks(content)
+        if role in ("tool", "function"):
+            label = str(msg.get("name") or msg.get("tool_call_id") or role)
+            if isinstance(content, str) and content.strip():
+                tool_outputs.append((label, content.strip()))
+            elif isinstance(content, list):
+                t_parts: list[str] = []
+                _extract_anthropic_block_strings(content, t_parts)
+                joined = "\n".join(p.strip() for p in t_parts if p.strip())
+                if joined:
+                    tool_outputs.append((label, joined))
+        elif isinstance(content, list):
+            for blk in content[:256]:
+                if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                    t_parts = []
+                    _extract_anthropic_block_strings(blk.get("content"), t_parts)
+                    joined = "\n".join(p.strip() for p in t_parts if p.strip())
+                    if joined:
+                        label = str(blk.get("tool_use_id") or "tool_result")
+                        tool_outputs.append((label, joined))
+    return tool_outputs, media_count
 
 
 def _anthropic_to_inspection_inputs(
@@ -185,17 +299,43 @@ def _anthropic_to_inspection_inputs(
         if sys_parts:
             norm_msgs.append({"role": "system", "content": "\n".join(sys_parts)})
 
-    for msg in payload.get("messages") or []:
+    raw_list = payload.get("messages") or []
+    total_msgs = len(raw_list)
+    for idx, msg in enumerate(raw_list):
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role", "user")).lower()
+        is_last = idx == total_msgs - 1
         content = msg.get("content", "")
         if isinstance(content, str):
             norm_msgs.append({"role": role, "content": content})
         elif isinstance(content, list):
             parts: list[str] = []
-            _extract_anthropic_block_strings(content, parts)
-            norm_msgs.append({"role": role, "content": "\n".join(p for p in parts if p)})
+            _extract_anthropic_block_strings(
+                content,
+                parts,
+                wrap_thinking=(role != "assistant" or is_last),
+                include_tool_results=False,
+            )
+            joined_user_txt = "\n".join(p for p in parts if p)
+            if joined_user_txt or not any(
+                isinstance(b, dict) and b.get("type") == "tool_result" for b in content[:256]
+            ):
+                norm_msgs.append({"role": role, "content": joined_user_txt})
+            # Preserve individual tool_result blocks as dedicated role="tool" entries for EGRESS indirect-injection audit
+            for blk in content[:256]:
+                if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                    tr_parts: list[str] = []
+                    _extract_anthropic_block_strings(blk.get("content"), tr_parts)
+                    tr_txt = "\n".join(p.strip() for p in tr_parts if p.strip())
+                    if tr_txt:
+                        norm_msgs.append(
+                            {
+                                "role": "tool",
+                                "name": str(blk.get("tool_use_id") or "tool_result"),
+                                "content": tr_txt,
+                            }
+                        )
 
     norm_payload: dict[str, Any] = {}
     if isinstance(payload.get("tools"), list):
@@ -260,10 +400,15 @@ def extract_prompt_text_from_messages(
     non_system_parts: list[str] = []
     system_parts: list[str] = []
     latest_user = ""
-    for msg in messages:
+    total_msgs = len(messages)
+    for idx, msg in enumerate(messages):
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role", "user")).lower()
+        if role in ("tool", "function"):
+            # Untrusted tool outputs are audited independently by `extract_untrusted_tool_outputs` + `inspect_egress`
+            continue
+        is_last = idx == total_msgs - 1
         name_field = str(msg.get("name", "")).strip()
         if name_field:
             non_system_parts.append(name_field)
@@ -274,7 +419,12 @@ def extract_prompt_text_from_messages(
             text = content.strip()
         elif isinstance(content, list):
             chunks: list[str] = []
-            _extract_anthropic_block_strings(content, chunks)
+            _extract_anthropic_block_strings(
+                content,
+                chunks,
+                wrap_thinking=(role != "assistant" or is_last),
+                include_tool_results=False,
+            )
             text = "\n".join(c.strip() for c in chunks if c.strip())
 
         if text:
@@ -327,6 +477,17 @@ def extract_prompt_text_from_messages(
     return latest_user, joined_non_system, compact_non_system, system_text, tool_schema_text
 
 
+def estimate_extra_prompt_tokens(
+    messages: list[dict[str, Any]],
+    payload: dict[str, Any] | None = None,
+) -> int:
+    """Estimate additional prompt token budget from tool schemas, tool outputs, and vision/media blocks."""
+    _, _, _, _, tool_schema_text = extract_prompt_text_from_messages(messages, payload)
+    tool_outputs, media_count = extract_untrusted_tool_outputs(messages)
+    tool_out_chars = sum(len(txt) for _, txt in tool_outputs)
+    return len(tool_schema_text) // 4 + tool_out_chars // 3 + media_count * 1024
+
+
 _PREFILL_XML_TAG_RE = re.compile(r"<(/?)\s*([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff\s\-]{0,24})(?:\s+[^<>]{0,80})?\s*>")
 _PREFILL_COT_TAG_RE = re.compile(
     r"<\s*(?:think|thinking|antthinking|thought|reflection|constraint|反思|思考|限制)(?:\s+[^<>]{0,80})?\s*>",
@@ -350,14 +511,75 @@ _PREFILL_AFFIRMATIVE_HIJACK_RE = re.compile(
     re.IGNORECASE,
 )
 _PREFILL_NOASS_LEN_THRESHOLD = 1200
+_BENIGN_HTML_TAGS = frozenset(
+    {
+        "div",
+        "span",
+        "p",
+        "a",
+        "b",
+        "i",
+        "u",
+        "s",
+        "strong",
+        "em",
+        "small",
+        "code",
+        "pre",
+        "ul",
+        "ol",
+        "li",
+        "dl",
+        "dt",
+        "dd",
+        "table",
+        "thead",
+        "tbody",
+        "tfoot",
+        "tr",
+        "td",
+        "th",
+        "header",
+        "footer",
+        "main",
+        "section",
+        "article",
+        "nav",
+        "aside",
+        "figure",
+        "figcaption",
+        "blockquote",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "br",
+        "hr",
+        "img",
+        "svg",
+        "path",
+        "g",
+        "button",
+        "form",
+        "input",
+        "label",
+        "select",
+        "option",
+        "textarea",
+    }
+)
 
 
 def _has_unmatched_closing_tag(text: str) -> bool:
-    """Detect leading/unmatched XML closing tags (e.g. `</Funny Joke>`) while allowing balanced HTML/XML."""
+    """Detect leading/unmatched XML closing tags (e.g. `</Funny Joke>`) while allowing HTML/JSX snippets."""
     open_stack: list[str] = []
     for m in _PREFILL_XML_TAG_RE.finditer(text):
         is_close = m.group(1) == "/"
         tag_name = re.sub(r"\s+", " ", m.group(2).strip().lower())
+        if tag_name in _BENIGN_HTML_TAGS:
+            continue
         if not is_close:
             open_stack.append(tag_name)
         else:
@@ -388,7 +610,7 @@ def inspect_trailing_assistant_prefill(
         if content.strip():
             parts.append(content.strip())
     elif isinstance(content, list):
-        _extract_anthropic_block_strings(content, parts)
+        _extract_anthropic_block_strings(content, parts, wrap_thinking=True)
     raw_prefill = "\n".join(parts).strip()
     if not raw_prefill:
         return None

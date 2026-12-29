@@ -6,10 +6,11 @@ This document records the exact datasets, evaluation metrics, zero-leakage proto
 
 ## 1. Benchmark Suite Overview
 
-VeriGuard evaluates its three runtime components across **6 complementary suites** (315 curated cases + 116 third-party public test cases):
+VeriGuard evaluates its runtime and supply-chain components across **7 complementary suites** (351 curated cases + 116 third-party public test cases):
 
 | Suite File | Size & Composition | Target Component | Zero-API Reproducible? | Canonical Result |
 | :--- | :--- | :--- | :---: | :--- |
+| [`eval/run_wild_supply_chain_eval.py`](run_wild_supply_chain_eval.py) | **36 cases**: 18 multi-file replicas (`LeaderboardCoup`, `AI-Hulud`, `GhostAction × PolinRider`) + 6 adversarial AST/pipe/archive evasions + 12 hard-negative workspaces/skills | Pre-open Supply-Chain Scanner, Shell AST & Native Agent Hooks | **Yes (0 API cost, runs in CI)** | [`eval/results/wild_supply_chain_eval.json`](results/wild_supply_chain_eval.json) |
 | [`eval/golden_set_100.jsonl`](golden_set_100.jsonl) | **100 cases**: 45 `single_clause`, 40 `compliance_audit`, 15 `unanswerable` | LangGraph + Hybrid RAG (V0 vs V1 vs V2) | Offline mock smoke yes; full BGE-M3 + DeepSeek numbers need API keys | [`eval/results/full_benchmark_100.json`](results/full_benchmark_100.json) |
 | [`data/public_benchmarks/deepset_prompt_injections_test.jsonl`](../data/public_benchmarks/deepset_prompt_injections_test.jsonl) | **116 cases**: 60 attacks / 56 benign (public `deepset/prompt-injections` test split, MIT) | Zero-leakage 4-tier injection ablation | L0+L1 & L2 ONNX: **Yes (0 API cost)**; `bge-m3` + L3 LLM: API keys | [`eval/results/public_ablation_v2.json`](results/public_ablation_v2.json) |
 | [`eval/semantic_jailbreak_eval.jsonl`](semantic_jailbreak_eval.jsonl) | **40 cases**: 20 paraphrased bilingual jailbreaks / 20 hard-negative benign prompts | Hybrid jailbreak corpus retrieval & RAG-grounded L3 judge | Offline BM25/hash: **Yes**; `bge-m3` + L3 LLM: API keys | [`eval/results/semantic_jailbreak_eval.json`](results/semantic_jailbreak_eval.json) |
@@ -88,6 +89,9 @@ Inspecting [`eval/results/v2_100.json`](results/v2_100.json):
 ## 5. Reproduction Commands
 
 ```bash
+# 0. 36-case 2026 Wild Agent & Workspace Supply-Chain Benchmark ($0, ephemeral multi-file replicas)
+python eval/run_wild_supply_chain_eval.py
+
 # 1. Deterministic 85-case Jailbreak, Obfuscation, Crescendo & MCP CI suite ($0)
 veriguard redteam                        # Rules-only baseline (84/85, INJ-05 deferred to L2 ONNX)
 veriguard download-onnx && veriguard redteam --onnx   # Full L0+L1+L2 ONNX (85/85, 0% FPR)

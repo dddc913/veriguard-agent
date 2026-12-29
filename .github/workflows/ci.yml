@@ -1,5 +1,8 @@
 name: VeriGuard Security Firewall CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -71,6 +74,9 @@ jobs:
           print('CLI_TOOL_POISONING_AND_DEMO_PASSED')
           "
 
+      - name: Run 36-case 2026 Wild Agent & Workspace Supply-Chain Gate
+        run: python eval/run_wild_supply_chain_eval.py
+
   wheel-and-docker-smoke:
     runs-on: ubuntu-latest
     steps:
@@ -92,13 +98,22 @@ jobs:
           whl = glob.glob('dist/veriguard_agent-*.whl')[0]
           with zipfile.ZipFile(whl) as zf:
               names = set(zf.namelist())
-          for req in ('veriguard/api/static/index.html', 'veriguard/api/static/style.css', 'veriguard/api/static/app.js', 'veriguard/security/ssrf.py'):
+          for req in (
+              'veriguard/api/static/index.html',
+              'veriguard/api/static/style.css',
+              'veriguard/api/static/app.js',
+              'veriguard/security/ssrf.py',
+              'veriguard/resources/policies/default_guard.yaml',
+              'veriguard/resources/policies/relay_isolation.yaml',
+              'veriguard/resources/jailbreak_corpus/attacks.jsonl',
+              'veriguard/resources/jailbreak_corpus/benign_hard_negatives.jsonl',
+          ):
               assert req in names, f'Missing packaged asset: {req}'
           print('WHEEL_ASSETS_OK:', len(names))
           "
           /tmp/lean_venv/bin/python -c "import veriguard, veriguard.api.main, veriguard.gateway.relay_proxy, veriguard.proxy.mcp_proxy; print('LEAN_WHEEL_OK:', veriguard.__file__)"
           /tmp/lean_venv/bin/veriguard --help
-          /tmp/lean_venv/bin/pytest -q tests/test_security_normalizer_and_rules.py tests/test_relay_gateway_e2e.py tests/test_mcp_proxy_e2e.py
+          /tmp/lean_venv/bin/pytest -q tests/test_security_normalizer_and_rules.py tests/test_relay_gateway_e2e.py tests/test_mcp_proxy_e2e.py tests/test_roadmap_hardening_regressions.py
 
       - name: Docker image build & live /health smoke test
         run: |

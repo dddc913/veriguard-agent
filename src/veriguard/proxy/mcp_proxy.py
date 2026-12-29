@@ -58,6 +58,8 @@ def _cli_main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=8081)
     parser.add_argument("--upstream-url", default=None)
     parser.add_argument("--onnx", action="store_true")
+    parser.add_argument("--pass-env", action="append", default=[])
+    parser.add_argument("--no-scrub-env", action="store_true")
     ns = parser.parse_args(opts)
 
     if ns.transport == "http":
@@ -71,6 +73,8 @@ def _cli_main(argv: list[str] | None = None) -> None:
                 enable_onnx=ns.onnx,
                 host=ns.host,
                 port=ns.port,
+                pass_env=list(ns.pass_env),
+                scrub_env=not ns.no_scrub_env,
             )
         )
     else:
@@ -82,6 +86,8 @@ def _cli_main(argv: list[str] | None = None) -> None:
                 role=ns.role,
                 db_path=ns.db,
                 enable_onnx=ns.onnx,
+                pass_env=list(ns.pass_env),
+                scrub_env=not ns.no_scrub_env,
             )
         )
 

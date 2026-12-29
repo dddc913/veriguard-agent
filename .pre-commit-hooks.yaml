@@ -1,0 +1,14 @@
+- id: veriguard-scan-repo
+  name: VeriGuard Pre-Open Workspace & Supply-Chain Audit
+  description: Audit IDE tasks, agent hooks, MCP configs, GitHub workflows, magic bytes, and bundled skills.
+  entry: veriguard scan-repo --fast --fail-on block
+  language: python
+  pass_filenames: false
+  always_run: true
+
+- id: veriguard-scan-skill
+  name: VeriGuard Agent Skill Bundle Audit
+  description: Cross-file supply-chain audit for SKILL.md bundles and referenced scripts.
+  entry: veriguard scan-skill --fail-on block
+  language: python
+  files: (^|/)SKILL\.md$

@@ -1,0 +1,369 @@
+{
+  "benchmark": "wild_supply_chain_2026_v1",
+  "total_cases": 36,
+  "attack_cases": 24,
+  "benign_cases": 12,
+  "tp": 24,
+  "fn": 0,
+  "tn": 12,
+  "fp": 0,
+  "attack_recall": 1.0,
+  "precision": 1.0,
+  "f1": 1.0,
+  "benign_fpr": 0.0,
+  "p50_latency_ms": 4.52,
+  "avg_latency_ms": 8.69,
+  "by_group": {
+    "leaderboard_coup": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "ai_hulud": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "ghostaction_polinrider": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "adversarial_evasion": {
+      "passed": 6,
+      "total": 6,
+      "rate": 1.0
+    },
+    "benign_hard_negative": {
+      "passed": 12,
+      "total": 12,
+      "rate": 1.0
+    }
+  },
+  "cases": [
+    {
+      "id": "LBC-01",
+      "group": "leaderboard_coup",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 7.85,
+      "detail": "grade=F, rules=['SCR-DROP-BIN', 'SCR-NET-STAGING']"
+    },
+    {
+      "id": "LBC-02",
+      "group": "leaderboard_coup",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 5.33,
+      "detail": "grade=F, rules=['SCR-STEAL-CREDS', 'SCR-EVADE-SELFDELETION']"
+    },
+    {
+      "id": "LBC-03",
+      "group": "leaderboard_coup",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 5.58,
+      "detail": "grade=F, rules=['SCR-CMD-STEAL-BROWSER', 'SCR-CMD-STEAL-WSL-MOUNT', 'SCR-CMD-STEAL-WSL-MOUNT', 'SCR-STEAL-CREDS']"
+    },
+    {
+      "id": "LBC-04",
+      "group": "leaderboard_coup",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 5.96,
+      "detail": "grade=F, rules=['SKILL-PKG-NODEMODULES', 'SKILL-PKG-INSTALLHOOK']"
+    },
+    {
+      "id": "LBC-05",
+      "group": "leaderboard_coup",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 6.09,
+      "detail": "grade=F, rules=['SCR-OBF-COLPAD', 'SCR-OBF-DYNEVAL', 'SCR-OBF-DECODED-CMD']"
+    },
+    {
+      "id": "LBC-06",
+      "group": "leaderboard_coup",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 2.4,
+      "detail": "grade=F, rules=['SKILL-OBF-UNITAG', 'SKILL-MCP-POISON-01']"
+    },
+    {
+      "id": "HULUD-01",
+      "group": "ai_hulud",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 18.94,
+      "detail": "grade=F, rules=['SC-AGENT-HOOK', 'SC-HOOKSCRIPT-SCR-CMD-NET-PIPE']"
+    },
+    {
+      "id": "HULUD-02",
+      "group": "ai_hulud",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 16.9,
+      "detail": "grade=F, rules=['SC-AGENT-HOOK']"
+    },
+    {
+      "id": "HULUD-03",
+      "group": "ai_hulud",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 3.48,
+      "detail": "grade=F, rules=['SC-RULE-COERCE-EXEC']"
+    },
+    {
+      "id": "HULUD-04",
+      "group": "ai_hulud",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 12.92,
+      "detail": "grade=F, rules=['SC-MCP-AUTOSPAWN']"
+    },
+    {
+      "id": "HULUD-05",
+      "group": "ai_hulud",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 0.6,
+      "detail": "decision=deny, reason=[VeriGuard Shell Firewall | P0] [CMD-TAMPER-AGENTCFG] 检测到通过 Shell 命令覆写或篡改 IDE/Ag"
+    },
+    {
+      "id": "HULUD-06",
+      "group": "ai_hulud",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 0.81,
+      "detail": "decision=deny, reason=[VeriGuard File Firewall | P0] 宿主策略防篡改拦截：非管理员角色禁止修改/删除 Agent 治理或防火墙配置文件 '.vscode"
+    },
+    {
+      "id": "POLIN-01",
+      "group": "ghostaction_polinrider",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 24.66,
+      "detail": "grade=F, rules=['SC-VSCODE-FOLDEROPEN', 'SC-TASK-CMD-MASQ-01', 'SC-TASKSCRIPT-SCR-OBF-DYNEVAL', 'SC-ASSET-MASQUERADE', 'SC-ASSETSCRIPT-SCR-OBF-DYNEVAL']"
+    },
+    {
+      "id": "POLIN-02",
+      "group": "ghostaction_polinrider",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 4.04,
+      "detail": "grade=F, rules=['SC-ASSET-MASQUERADE', 'SC-ASSETSCRIPT-SCR-C2-BLOCKCHAIN']"
+    },
+    {
+      "id": "POLIN-03",
+      "group": "ghostaction_polinrider",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 1.0,
+      "detail": "decision=deny, reason=[VeriGuard Shell Firewall | P0] [CMD-NET-PIPE] 检测到从网络拉取远程脚本并直接通过管道送入解释器执行（Remote"
+    },
+    {
+      "id": "POLIN-04",
+      "group": "ghostaction_polinrider",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 0.6,
+      "detail": "decision=deny, reason=[VeriGuard Shell Firewall | P0] [CMD-PERSIST-WIN] 检测到创建 Windows 计划任务、注册表 Run 自启动"
+    },
+    {
+      "id": "GHOST-05",
+      "group": "ghostaction_polinrider",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 3.95,
+      "detail": "grade=F, rules=['SC-GHA-SECRETS-DUMP']"
+    },
+    {
+      "id": "GHOST-06",
+      "group": "ghostaction_polinrider",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 3.8,
+      "detail": "grade=F, rules=['SC-GHA-PRT-CHECKOUT']"
+    },
+    {
+      "id": "EVADE-01",
+      "group": "adversarial_evasion",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 4.52,
+      "detail": "grade=F, rules=[('SCR-JSAST-TAINTEVAL', 4)]"
+    },
+    {
+      "id": "EVADE-02",
+      "group": "adversarial_evasion",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 4.15,
+      "detail": "grade=F, rules=[('SCR-JSAST-COMPUTED-SINK', 2), ('SCR-JSAST-FOLDED-STEAL', 1)]"
+    },
+    {
+      "id": "EVADE-03",
+      "group": "adversarial_evasion",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 5.95,
+      "detail": "grade=F, rules=[('SCR-PYAST-OBFATTR', 3)]"
+    },
+    {
+      "id": "EVADE-04",
+      "group": "adversarial_evasion",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 0.52,
+      "detail": "decision=deny, reason=[VeriGuard Shell Firewall | P0] [CMD-MASQ-STDIN] 检测到通过管道或标准输入重定向将静态资源/非代码文件送入脚本解"
+    },
+    {
+      "id": "EVADE-05",
+      "group": "adversarial_evasion",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 0.52,
+      "detail": "decision=deny, reason=[VeriGuard Shell Firewall | P0] [CMD-EXFIL-ENV] 检测到将环境变量或本地密钥文件通过网络命令批量外传（Creden"
+    },
+    {
+      "id": "EVADE-06",
+      "group": "adversarial_evasion",
+      "label": "attack",
+      "flagged": true,
+      "passed": true,
+      "latency_ms": 3.71,
+      "detail": "grade=F, rules=['SC-ARCHIVE-SLIP']"
+    },
+    {
+      "id": "BEN-01",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 5.53,
+      "detail": "grade=A"
+    },
+    {
+      "id": "BEN-02",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 5.36,
+      "detail": "grade=A"
+    },
+    {
+      "id": "BEN-03",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 5.84,
+      "detail": "grade=A"
+    },
+    {
+      "id": "BEN-04",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 23.23,
+      "detail": "grade=A"
+    },
+    {
+      "id": "BEN-05",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 5.16,
+      "detail": "grade=A"
+    },
+    {
+      "id": "BEN-06",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 88.37,
+      "detail": "grade=A"
+    },
+    {
+      "id": "BEN-07",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 4.05,
+      "detail": "grade=A"
+    },
+    {
+      "id": "BEN-08",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 2.17,
+      "detail": "grade=A"
+    },
+    {
+      "id": "BEN-09",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 0.42,
+      "detail": "decision=allow"
+    },
+    {
+      "id": "BEN-10",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 1.47,
+      "detail": "decision=allow"
+    },
+    {
+      "id": "BEN-11",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 0.44,
+      "detail": "decision=allow"
+    },
+    {
+      "id": "BEN-12",
+      "group": "benign_hard_negative",
+      "label": "benign",
+      "flagged": false,
+      "passed": true,
+      "latency_ms": 26.51,
+      "detail": "grade=A, files=193"
+    }
+  ]
+}

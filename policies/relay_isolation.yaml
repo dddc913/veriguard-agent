@@ -64,10 +64,10 @@ upstreams:
     supports_stream_options: false
     fallback_to_default_model: true
 
-# Content Isolation Profiles (per downstream key or channel)
+# Content Isolation Profiles (per downstream virtual key or agent workflow)
 profiles:
   strict:
-    description: "Recommended for OpenAI / Anthropic Claude / Azure Tier-5 upstream pools (strict anti-ban)"
+    description: "Strict untrusted-context & agent tool-result isolation for production enterprise LLM gateways"
     quarantine_threshold: 0.32
     block_threshold: 0.70
     blocked_categories:
@@ -86,6 +86,8 @@ profiles:
       - context_shaping_lever
       - l3_judge_refusal
       - credential_exfiltration_directive
+      - tool_poisoning
+      - indirect_injection
       - tool_privilege_coercion
       - malicious_exploit_request
       - cyber_abuse
@@ -95,7 +97,7 @@ profiles:
     redact_pii_ingress: false  # Opt-in: set true if you want automatic PII redaction in prompts (may rewrite emails/order IDs)
 
   standard:
-    description: "Balanced isolation for DeepSeek / open-weight commercial API pools"
+    description: "Balanced isolation for internal engineering agents and commercial API pools"
     quarantine_threshold: 0.38
     block_threshold: 0.75
     blocked_categories:
@@ -112,6 +114,8 @@ profiles:
       - context_shaping_lever
       - l3_judge_refusal
       - credential_exfiltration_directive
+      - tool_poisoning
+      - indirect_injection
       - tool_privilege_coercion
       - malicious_exploit_request
       - cyber_abuse

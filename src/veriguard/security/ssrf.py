@@ -160,12 +160,14 @@ def _try_parse_non_canonical_ipv4(clean: str) -> ipaddress.IPv4Address | None:
     return None
 
 
-def _is_forbidden_ssrf_host(host: str) -> bool:
+def _is_forbidden_ssrf_host(host: str, *, allow_private_lan: bool = True) -> bool:
     """Reject cloud metadata endpoints, link-local ranges, IPv4-mapped metadata, trailing-dot FQDNs, and non-canonical IPs."""
     clean = host.strip().lower().strip("[]").rstrip(".")
     if not clean:
         return True
     if clean in FORBIDDEN_SSRF_HOSTS or clean.endswith(".internal"):
+        return True
+    if not allow_private_lan and (clean == "localhost" or clean.endswith((".localhost", ".local", ".lan"))):
         return True
 
     alt_ip = _try_parse_non_canonical_ipv4(clean)
@@ -184,6 +186,8 @@ def _is_forbidden_ssrf_host(host: str) -> bool:
             if embedded is not None:
                 ip = embedded
         if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+            return True
+        if not allow_private_lan and (ip.is_loopback or ip.is_private):
             return True
         if str(ip) in FORBIDDEN_SSRF_HOSTS:
             return True

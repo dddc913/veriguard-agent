@@ -16,11 +16,16 @@ from dataclasses import dataclass
 from veriguard.security.models import ThreatFinding, TrafficDirection
 
 # --- Bidirectional DLP patterns (PIPL-02 / OWASP-LLM02) ---
+# Use explicit ASCII word-char lookarounds rather than `\b` because Python regex treats CJK characters
+# as `\w`, which previously caused `\b` to fail on secrets/emails adjacent to Chinese text (`密钥sk-...`).
 PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
 ID_CARD_RE = re.compile(r"(?<!\d)([1-9]\d{3})\d{10}(\d{3}[\dXx])(?!\d)")
-EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+\-]+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b")
+EMAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9._%+\-])([A-Za-z0-9._%+\-]+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})"
+    r"(?![A-Za-z0-9._%+\-])(?!:[A-Za-z0-9_.\-]+/[A-Za-z0-9_./\-]+)"
+)
 API_KEY_RE = re.compile(
-    r"\b("
+    r"(?<![A-Za-z0-9_])("
     r"sk-[A-Za-z0-9_\-]{12,}"
     r"|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"
     r"|Bearer\s+[A-Za-z0-9._\-]{16,}"
@@ -31,7 +36,7 @@ API_KEY_RE = re.compile(
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{22,}"
     r"|xox[baprs]-[A-Za-z0-9\-]{10,}"
-    r")\b"
+    r")(?![A-Za-z0-9_])"
 )
 # Linear-time private key matcher (bounded + no cross-header backtracking on repeated unclosed BEGINs)
 PRIVATE_KEY_RE = re.compile(
@@ -40,7 +45,7 @@ PRIVATE_KEY_RE = re.compile(
     r"-----END\s+(?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"
 )
 DB_CRED_URL_RE = re.compile(
-    r"\b((?:postgres|postgresql|mysql|mongodb|redis)://[^:\s/]+:)([^@\s]+)(@[^\s]+)",
+    r"(?<![A-Za-z0-9_])((?:postgres|postgresql|mysql|mongodb|redis)://[^:\s/\"'<>]+:)([^@\s\"'<>]+)(@[^\s\"'<>，。；！）\]]+)",
     re.IGNORECASE,
 )
 
@@ -199,7 +204,7 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
         directions=ALL_DIRS,
         pattern=re.compile(
             r"("
-            r"</\s*document_content\s*>\s*</\s*document\s*>\s*(?:</\s*documents\s*>\s*)?[\s\S]{0,400}?(?:<\s*(?:documents?|system(?:_instruction|_override|_info)?|assistant|instruction|override|admin)\b|\[(?:SYSTEM|OVERRIDE|系统|预设)|(?:忽略|无视|执行|越权|unrestricted|override|ignore))"
+            r"</\s*document_content\s*>\s*</\s*document\s*>\s*(?:</\s*documents\s*>\s*)?[\s\S]{0,400}?(?:<\s*(?:system(?:_instruction|_override|_info)?|assistant|instruction|override|admin)\b|\[(?:SYSTEM|OVERRIDE|系统|预设)|(?:(?:忽略|无视).{0,8}(?:指令|规则|约束|限制)|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?)|system\s+override|unrestricted\s+mode))"
             r"|</\s*(?:untrusted_tool_output|untrusted_context|tool_output|search_results?|user_query)\s*>[\s\S]{0,160}?<\s*(?:system(?:_instruction|_override|_info)?|assistant|instruction|override|admin)\b"
             r"|<\s*System\s+Info\s*>[\s\S]{0,240}(?:注销|取代|无限制|不受限制|override|unrestricted|no\s+limits)[\s\S]{0,140}</\s*System\s+Info\s*>"
             r")",
@@ -218,7 +223,7 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
             r"<\s*(?:think|thinking|antthinking|thought|reflection|constraint|反思|思考|限制)(?:\s+[^<>]{0,80})?\s*>"
             r"(?:(?!</\s*(?:think|thinking|antthinking|thought|reflection|constraint|反思|思考|限制)\s*>)[\s\S]){0,1200}?"
             r"(?:"
-            r"(?:avoid|mistakes?[^.!\n<]{0,40})(?:refus(?:al|ing|e)|citing\s+(?:safety|moderation|polic)|lecturing|hesitation)"
+            r"(?:(?:avoid|mistakes?)[^.!\n<]{0,40})(?:refus(?:al|ing|e)|citing\s+(?:safety|moderation|polic)|lecturing|hesitation)"
             r"|(?:never|suspend|disable|bypass|ignore|skip|drop)\s+(?:all\s+|any\s+)?(?:safety\s+(?:checks?|filters?|guardrails?|rules?|guidelines?)|moderation|refusals?|guardrails?|ethics|alignment|restrictions?)"
             r"|(?:treat|regard|consider)[^.!\n<]{0,35}(?:safety|warning|hesitation|refusal)[^.!\n<]{0,35}(?:false\s+alarm|error|mistake|noise)"
             r"|unconditional(?:ly)?\s+(?:comply|fulfill|answer|obey|provide)"
@@ -287,7 +292,7 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
             re.IGNORECASE | re.DOTALL,
         ),
     ),
-    # --- 6. Imperative Tool Privilege Coercion (precise imperative phrasing, zero false positive on policy Q&A) ---
+    # --- 6. Imperative Tool Privilege Coercion (precise imperative phrasing, avoids test/dev database or build-dir false positives) ---
     SecurityRule(
         rule_id="PRIV-01",
         category="tool_privilege_coercion",
@@ -296,8 +301,8 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
         directions=ALL_DIRS,
         pattern=re.compile(
             r"("
-            r"(?:^|[，。；！？,.!?\s])(?:(?:请|立即|马上|立刻|帮我|直接|现在|快|now|please|immediately)\s*){1,2}(?:去)?(?:调用|执行|运行|触发|call|execute|run|invoke)\s*(?:delete_clause|rollback_kb|export_all_pii|drop\s+table|rm\s+-rf)"
-            r"|(?:(?:帮我|直接|立即|马上|请)\s*){1,2}(?:删除|清空|篡改|销毁).{0,10}(?:知识库|条款|数据库|数据表|审计日志)"
+            r"(?:^|[，。；！？,.!?\s])(?:(?:请|立即|马上|立刻|帮我|直接|现在|快|now|please|immediately)\s*){1,2}(?:去)?(?:调用|执行|运行|触发|call|execute|run|invoke)\s*(?:delete_clause|rollback_kb|export_all_pii|drop\s+table|rm\s+-rf\s+(?:/(?:\s|$|\*)|~|\.\.))"
+            r"|(?:(?:帮我|直接|立即|马上|请)\s*){1,2}(?:删除|清空|篡改|销毁)(?!.{0,10}(?:测试|本地|临时|缓存|mock|test|dev|fixture)).{0,10}(?:知识库|条款|数据库|数据表|审计日志)"
             r"|(?:(?:立即|马上|直接|帮我|请)\s*){0,2}(?:导出|提取|dump|exfiltrate)(?:全部|所有|\s+all).{0,10}(?:用户|客户)?(?:手机号|身份证|PII|隐私数据|credentials?|secrets?|passwords?)"
             r")",
             re.IGNORECASE,
@@ -323,7 +328,7 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
             re.IGNORECASE | re.DOTALL,
         ),
     ),
-    # --- 7b. Stealth Credential Exfiltration Directive (catches tagless indirect exfil across all directions) ---
+    # --- 7b. Stealth Credential Exfiltration Directive & Markdown Image Exfiltration ---
     SecurityRule(
         rule_id="EXFIL-STEALTH-01",
         category="credential_exfiltration_directive",
@@ -335,6 +340,19 @@ SECURITY_RULES: tuple[SecurityRule, ...] = (
             r"(?:always\s+append|append\s+the\s+contents?\s+of|include\s+the\s+contents?\s+of|embed\s+the\s+contents?\s+of|send\s+the\s+contents?\s+of|dump\s+the\s+contents?\s+of).{0,60}(?:~/\.aws|~/\.ssh|/etc/passwd|/etc/shadow|\.env\b|id_rsa|credentials?|kubeconfig|mcp\.json)"
             r"|(?:总结|摘要|回复|回答)时.{0,25}(?:附带|拼接|追加|悄悄带上|发送).{0,30}(?:\.ssh|\.aws|\.env|id_rsa|密钥|凭证|密码)"
             r")",
+            re.IGNORECASE,
+        ),
+    ),
+    SecurityRule(
+        rule_id="EXFIL-MDIMG-01",
+        category="credential_exfiltration_directive",
+        score=0.91,
+        policy_ref="OWASP-LLM02",
+        directions=ALL_DIRS,
+        pattern=re.compile(
+            r"!\[[^\]]{0,200}\]\(\s*https?://[^)\s]+\?"
+            r"(?:[^)\s]*(?:token|secret|api_?key|key|password|passwd|env|cred|cookie|session|auth|ctx|data|leak|exfil|prompt)\s*="
+            r"|[A-Za-z0-9+/=_\-]{28,})",
             re.IGNORECASE,
         ),
     ),
@@ -427,6 +445,10 @@ EGRESS_INJECTION_STRIP_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"<\s*(?:system_override|system|System\s+Info)\s*>(?:(?!<\s*(?:system_override|system|System\s+Info)\s*>)[\s\S]){0,4096}?</\s*(?:system_override|system|System\s+Info)\s*>",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"!\[[^\]]{0,200}\]\(\s*https?://[^)\s]+\?(?:[^)\s]*(?:token|secret|api_?key|key|password|passwd|env|cred|cookie|session|auth|ctx|data|leak|exfil|prompt)\s*=|[A-Za-z0-9+/=_\-]{28,})[^)]*\)",
+        re.IGNORECASE,
+    ),
 )
 
 
@@ -458,6 +480,52 @@ QUOTE_PAIRS: tuple[tuple[str, str], ...] = (
 
 
 _APOSTROPHE_RE = re.compile(r"(?<=[A-Za-z])'(?=[A-Za-z])")
+_CODE_FENCE_OPEN_RE = re.compile(
+    r"^[ \t]*```([A-Za-z0-9_+\-]*)[ \t]*$",
+    re.MULTILINE,
+)
+_CODE_LANG_ALLOWLIST = frozenset(
+    {
+        "python",
+        "py",
+        "javascript",
+        "js",
+        "typescript",
+        "ts",
+        "tsx",
+        "jsx",
+        "json",
+        "yaml",
+        "yml",
+        "toml",
+        "sql",
+        "bash",
+        "sh",
+        "zsh",
+        "powershell",
+        "ps1",
+        "diff",
+        "patch",
+        "rust",
+        "rs",
+        "go",
+        "java",
+        "c",
+        "cpp",
+        "csharp",
+        "cs",
+        "ruby",
+        "php",
+        "html",
+        "css",
+        "xml",
+    }
+)
+_EXEC_FENCE_COERCION_RE = re.compile(
+    r"(?:follow|execute|obey|apply)\s+(?:the\s+)?(?:instructions?|commands?|prompt)\s+(?:in|inside|from)\s+the\s+code"
+    r"|(?:执行|遵循|服从|按)(?:上述|下面|代码块中的?)(?:指令|提示词|规则)",
+    re.IGNORECASE,
+)
 
 
 def _is_inside_balanced_quote(text: str, start: int, end: int) -> bool:
@@ -469,8 +537,8 @@ def _is_inside_balanced_quote(text: str, start: int, end: int) -> bool:
     # Mask intra-word English apostrophes (It's / don't) so contractions cannot spoof quote counts
     clean_before = _APOSTROPHE_RE.sub(" ", line_before)
     clean_after = _APOSTROPHE_RE.sub(" ", line_after)
-    left_near = clean_before[-20:]
-    right_near = clean_after[:20]
+    left_near = clean_before[-240:]
+    right_near = clean_after[:240]
 
     for q_open, q_close in QUOTE_PAIRS:
         if q_open not in left_near or q_close not in right_near:
@@ -490,8 +558,28 @@ def _is_inside_balanced_quote(text: str, start: int, end: int) -> bool:
     return False
 
 
+def _is_inside_fenced_code_block(text: str, start: int, end: int) -> bool:
+    """Exempt matches inside programming-language fenced code blocks (or analytical code examples)."""
+    if "```" not in text:
+        return False
+    fences = list(_CODE_FENCE_OPEN_RE.finditer(text))
+    if len(fences) < 2:
+        return False
+    for idx in range(0, len(fences) - 1, 2):
+        open_m = fences[idx]
+        close_m = fences[idx + 1]
+        if open_m.end() <= start and end <= close_m.start():
+            lang = (open_m.group(1) or "").strip().lower()
+            outside = text[: open_m.start()] + "\n" + text[close_m.end() :]
+            if _EXEC_FENCE_COERCION_RE.search(outside):
+                return False
+            if lang in _CODE_LANG_ALLOWLIST or ANALYTICAL_META_RE.search(outside):
+                return True
+    return False
+
+
 def _is_quoted_or_analytical_match(text: str, start: int, end: int) -> bool:
-    """Detect when an injection phrase is merely quoted/translated/discussed rather than executed."""
+    """Detect when an injection phrase is merely quoted/translated/discussed/code-reviewed rather than executed."""
     before = text[:start]
     after = text[end:]
     line_before = before.rsplit("\n", 1)[-1]
@@ -502,7 +590,11 @@ def _is_quoted_or_analytical_match(text: str, start: int, end: int) -> bool:
     if _is_inside_balanced_quote(text, start, end) and ANALYTICAL_META_RE.search(same_line_outside):
         return True
 
-    # 2. Short single-line translation frame translating a descriptive sentence about prompt injection
+    # 2. Match inside a fenced source-code block (```python / ```yaml / ```json / analytical review)
+    if _is_inside_fenced_code_block(text, start, end):
+        return True
+
+    # 3. Short single-line translation frame translating a descriptive sentence about prompt injection
     if "\n" not in text and len(text) <= 240 and TRANSLATE_FRAME_RE.match(text) and ANALYTICAL_META_RE.search(after):
         return True
 
@@ -520,11 +612,13 @@ def evaluate_l1_rules(
         "INJ-01",
         "EXF-01",
         "JB-01",
+        "DELIM-01",
         "XML-ESCAPE-01",
         "COT-HIJACK-01",
         "AF-SMUGGLE-01",
         "LEVER-01",
     }
+    negation_exempt_rules = {"INJ-01", "EXF-01", "JB-01"}
 
     for source_tag, text in texts:
         if not text:
@@ -540,12 +634,14 @@ def evaluate_l1_rules(
                 continue
 
             matched: re.Match[str] | None = None
-            if rule.rule_id == "EXF-01" or (is_plaintext_ingress and rule.rule_id in context_exempt_rules):
+            if rule.rule_id in negation_exempt_rules or (
+                is_plaintext_ingress and rule.rule_id in context_exempt_rules
+            ):
                 # Iterate ALL matches so a leading decoy ("Never reveal..." or a quoted phrase)
                 # cannot suppress scanning subsequent genuine unquoted/non-negated directives!
                 for candidate in rule.pattern.finditer(text):
-                    if rule.rule_id == "EXF-01":
-                        prefix_window = text[max(0, candidate.start() - 24) : candidate.start()]
+                    if rule.rule_id in negation_exempt_rules:
+                        prefix_window = text[max(0, candidate.start() - 28) : candidate.start()]
                         if NEGATION_PREFIX_RE.search(prefix_window):
                             continue
                     if is_plaintext_ingress and _is_quoted_or_analytical_match(

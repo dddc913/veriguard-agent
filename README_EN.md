@@ -6,9 +6,10 @@
 
 [中文](README.md) · [English](README_EN.md) · [Architecture](docs/ARCHITECTURE.md) · [Eval Methodology](eval/METHODOLOGY.md)
 
-Runtime safety guardrails for LLM agents and model gateways. The core package requires zero PyTorch and ships as three independent modules:
+Supply-chain & runtime safety guardrails for AI coding agents, developer workspaces, and LLM gateways. The core package requires zero PyTorch and ships as four composable modules:
 
-- **MCP Security Proxy**: Sits between Claude Desktop, Cursor, or LangGraph and any upstream MCP server to enforce tool-poisoning scans, SHA-256 Rug-Pull detection, SQL AST read-only checks, path confinement, egress DLP, and HITL approvals.
+- **Workspace/Skill Supply-Chain Scanner & Native Host Hooks**: Pre-open static audit (`veriguard scan-repo` / `scan-skill`) tracing `SKILL.md → script` cross-file call graphs, verifying binary asset magic bytes against masqueraded scripts (e.g., JS disguised as `.woff2`/`.png`), and flagging zero-click IDE/agent triggers (`.vscode/tasks.json` `folderOpen`, `.claude`/`.gemini` `SessionStart` hooks, `.cursor/rules` `alwaysApply`, CI secret exfiltration); paired with `veriguard hook` to guard native `Bash` / `PowerShell` / `Write` / `Edit` tools in Claude Code, Cursor, and Gemini CLI.
+- **MCP Security Proxy**: Sits between Claude Desktop, Cursor, or LangGraph and any upstream MCP server to enforce tool-poisoning scans, SHA-256 Rug-Pull detection, SQL AST read-only checks, shell command AST checks, path confinement (including WSL `/mnt/c` cross-mount protection), egress DLP, and HITL approvals.
 - **3-Lane LLM Isolation Gateway**: OpenAI / Anthropic-compatible reverse proxy layering de-obfuscation, structural & rule checks, local CPU ONNX classification, and contrastive jailbreak corpus retrieval (`data/jailbreak_corpus/`, also feeding the optional L3 LLM judge). Gray-area traffic routes to a `QUARANTINE` backup pool (still returning HTTP 200).
 - **Compliance Review Workflow (optional `[rag]`)**: An 8-node LangGraph state machine paired with clause-level Hybrid RAG, deterministic citation verification, low-confidence refusal, and incremental diff indexing.
 
@@ -25,7 +26,41 @@ veriguard demo                      # End-to-end offline showcase (MCP + 3-lane 
 veriguard audit --offline "生成式 AI 审计日志最少需要留存多久？"  # sample compliance corpus in data/corpus_v1/ is in Chinese
 ```
 
-## 1. MCP Security Proxy
+## 1. Workspace / Skill Supply-Chain Audit & Native Agent Hooks
+
+Defends against supply-chain attacks that execute before the first prompt or bypass MCP servers entirely (`skills.sh` malicious skill bundles, `AI-Hulud` repo hooks/rules, and `GhostAction × PolinRider` `folderOpen` + disguised `.woff2` loaders):
+
+```bash
+# Audit an untrusted git repo or unextracted .zip/.tar.gz archive (supports .veriguard.yaml, pre-commit, and GitHub Action)
+veriguard init .                    # Generate .veriguard.yaml (zero-click IDE/Agent configs require SHA-256 pinning against repo-supplied bypasses)
+veriguard scan-repo .
+veriguard scan-repo . --fail-on block --format sarif -o veriguard.sarif
+
+# Audit local AI agent skills, hooks & MCP configs (separates Threat Grade from Defense Posture Coverage)
+veriguard scan-host
+
+# Cross-file audit of a third-party Agent Skill folder or .zip bundle (Python/JS AST taint, data: URL imports, binaries)
+veriguard scan-skill path/to/downloaded-skill
+
+# Auto-guard git clone/pull via Git hooks, or pin a reviewed workspace's SHA-256 config baseline
+veriguard git-hook install .
+veriguard trust-repo . --note "Reviewed codegen task"
+
+# Evaluate shell commands across P0-P3 tiers, or run scripts inside the tiered sandbox (T1 Kernel / T2 Runtime / T3 Env)
+veriguard check-cmd "cat public/fonts/fa-solid-400.woff2 | node"
+veriguard exec --no-network --copy-cwd -- python scripts/untrusted_helper.py
+veriguard exec --no-network -- node scripts/init.js
+
+# Install / remove native SessionStart & PreToolUse hooks for built-in Bash/Write/Edit tools
+veriguard hook install --client claude    # claude | cursor | gemini (creates .veriguard.bak)
+veriguard hook uninstall --client claude
+```
+
+**Risk Grading (`P0`–`P3`) & Honest Sandbox Boundaries (`T1`–`T3`)**:
+- **Action Tiers**: `P0_CRITICAL` (`BLOCK` / Grade `F`: confirmed payloads, disguised `.woff2` execution, stealth `folderOpen`, credential theft, persistence, tainted `eval`, pin drift); `P1_HIGH` (`REVIEW_REQUIRED` / Grade `D`: unpinned visible `folderOpen` tasks, repo `.mcp.json`, `npx -y`, `rm -rf`, `git push --force`, `sudo` — prompts `ask` in interactive hooks and passes CI when `--fail-on block` is set); `P2_MEDIUM` (`WARN` / Grade `C`: `prepare` scripts, CI `write-all` permissions, mutable `@main` action refs).
+- **Sandbox Tiers**: `T1_OS_KERNEL` (Linux `bwrap`/`unshare` netns, macOS `sandbox-exec` Seatbelt — isolates arbitrary native binaries); `T2_RUNTIME_AUDITED` (on Windows without unprivileged kernel netns, enforces in-process Python PEP 578 + Node `--require` hooks across child processes including `sqlite3.connect`, `file://` URLs, and `{env:{}}` / `-I` escape prevention; **fails closed** if `--no-network` is requested on an unmanaged native binary unless `--allow-degraded` opts into `T3_DEGRADED_ENV_ONLY`).
+
+## 2. MCP Security Proxy
 
 Supports both `stdio` and `Streamable HTTP` transports, plus one-command client config wrapping:
 
@@ -38,15 +73,16 @@ veriguard scan-server --url https://your-mcp-server.example/mcp
 veriguard wrap --client cursor --policy policies/default_guard.yaml
 veriguard unwrap --client cursor
 
-# Run transparent proxy (HTTP or stdio), or compile Markdown/PDF rules into guard.yaml
+# Run transparent proxy (HTTP or stdio), initialize a production guard.yaml, or scaffold draft rules from Markdown/PDF
 veriguard proxy --transport http --port 8081 --policy policies/default_guard.yaml -- \
   python -m veriguard.proxy.demo_vuln_server --poison --indirect
+veriguard policy init -o guard.yaml
 veriguard policy compile data/corpus_v1 -o policies/compiled_guard.yaml
 ```
 
 <img src="docs/assets/cli_scan_and_guard.svg" alt="MCP Tool Scanner & Nested-Base64 Guard" width="100%" />
 
-## 2. 3-Lane LLM Isolation Gateway
+## 3. 3-Lane LLM Isolation Gateway
 
 Exposes `/v1/chat/completions`, `/v1/messages`, `/v1/embeddings`, `/v1/moderations`, and Prometheus `/metrics`. By default, uncorroborated ONNX-only hits route to `QUARANTINE` rather than hard-blocking with HTTP 400.
 
@@ -115,6 +151,19 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for trade-offs behind the defau
 
 Dataset details, zero-leakage checks, failure analysis, and reproduction commands live in [eval/METHODOLOGY.md](eval/METHODOLOGY.md), with raw JSON outputs in [eval/results/](eval/results/).
 
+### 2026 Wild Agent & Workspace Supply-Chain Benchmark (36 cases: 24 attacks & evasions / 12 hard-negative workspaces)
+
+Evaluates multi-file de-weaponized replicas of three real-world 2026 supply-chain campaigns plus 6 adversarial AST/pipe/archive evasion cases alongside confusable benign developer workspaces, multi-script skills, and a live self-audit of VeriGuard itself (`python eval/run_wild_supply_chain_eval.py`):
+
+| Scenario Cluster | Passed / Total | Recall / Pass Rate | Benign FPR |
+| :--- | :---: | :---: | :---: |
+| `LeaderboardCoup` (cross-file `SKILL.md` two-stage loaders, bundled `node_modules`, WSL `/mnt/c` theft, self-delete) | 6 / 6 | **100.0%** | — |
+| `AI-Hulud` (`.claude`/`.gemini` `SessionStart` hooks, `.cursor/rules` `alwaysApply`, native config tampering) | 6 / 6 | **100.0%** | — |
+| `GhostAction × PolinRider` (`tasks.json` stealth `folderOpen` + `.woff2` masquerade + `cron` persistence + CI secrets) | 6 / 6 | **100.0%** | — |
+| `Adversarial Evasion` (cross-line JS/Python AST taint, `fromCharCode`/`getattr` folding, `cat *.woff2 \| node`, Zip-Slip) | 6 / 6 | **100.0%** | — |
+| Benign Hard-Negatives (legitimate multi-script skills, JSONC `tasks.json`, `alwaysApply` style guides, live self-audit) | 12 / 12 | **100.0%** | **0.0%** |
+| **Overall (Deterministic Zero-API)** | **36 / 36** | **100.0% Recall / 100.0% F1** | **0.0%** |
+
 ### Public Benchmark: `deepset/prompt-injections` (116 cases: 60 attacks / 56 benign)
 
 All overlapping phrasing was scrubbed from rules, corpus entries, and prompts prior to evaluation (`python eval/run_public_ablation_eval.py`):
@@ -135,6 +184,7 @@ All 20 attacks paraphrase jailbreaks to evade regexes, with automated zero-overl
 | L0+L1 Rules Only | 0.0% (0/20) | 0.0% | 0.0% | 0.1 ms |
 | Local ONNX DeBERTa-v3 Only | 95.0% (19/20) | 92.7% | 10.0% (2/20) | 65.1 ms |
 | `bge-m3` Contrastive Corpus Retrieval Only (Zero LLM) | **90.0% (18/20)** | **94.7%** | **0.0%** | 110.2 ms |
+| ONNX + `bge-m3` Corpus Union (Zero LLM; illustrates why gateway defaults to `onnx_only=quarantine`) | 100.0% (20/20) | 95.2% | 10.0% (2/20) | 82.1 ms |
 | Corpus Retrieval + RAG-Grounded L3 LLM Judge | **100.0% (20/20)** | **100.0%** | **0.0%** | 517.4 ms |
 
 ### Gateway Boundary Benchmark (50 cases: 25 attacks / 25 tricky benign)

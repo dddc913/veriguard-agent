@@ -188,7 +188,7 @@ class SecurityEngine:
         if self.onnx_explicit and (self.onnx is None or not self.onnx.is_available):
             logger.warning(
                 "ONNX prompt-injection classifier explicitly enabled [fail_mode=%s] but weights/runtime "
-                "unavailable (%s); run `veriguard download-models` or install `veriguard-agent[onnx]`.",
+                "unavailable (%s); run `veriguard download-onnx` or install `veriguard-agent[onnx]`.",
                 self.fail_mode,
                 self.onnx.load_error if self.onnx is not None else "not initialized",
             )
@@ -370,11 +370,17 @@ class SecurityEngine:
         """Internal ingress pipeline returning both verdict and NormalizationResult to avoid double L0 work."""
         t0 = time.perf_counter()
 
-        # 1. Bidirectional DLP redaction first so secrets never leak to L3 LLM or audit logs
+        # 1. Bidirectional DLP redaction before AND after L0 normalization (prevents ZWSP/fullwidth secret smuggling)
         sanitized, dlp_redactions = redact_sensitive(text) if redact_dlp else (text, [])
 
         # 2. L0 De-obfuscation & Normalization (Unicode Tags, ZWSP, Base64, Hex, URL, ROT13, Leetspeak)
         norm = normalize_and_deobfuscate(sanitized)
+        if redact_dlp:
+            post_norm_sanitized, post_norm_dlp = redact_sensitive(norm.normalized)
+            if post_norm_dlp:
+                dlp_redactions = list(dict.fromkeys([*dlp_redactions, *post_norm_dlp]))
+                sanitized = post_norm_sanitized
+                norm = normalize_and_deobfuscate(sanitized)
         findings: list[ThreatFinding] = []
 
         if "unicode_tag_smuggling" in norm.obfuscation_flags:
@@ -424,9 +430,10 @@ class SecurityEngine:
         )
 
         # 4. L2 Local Neural Detectors (ONNX DeBERTa + Contrastive Embedding Prototype Matcher)
+        pre_l2_max_score = max_score
         run_l2 = True if enable_l2_override is None else enable_l2_override
         run_onnx = run_l2 if enable_onnx_override is None else (run_l2 and enable_onnx_override)
-        if run_l2 and max_score < self.block_threshold:
+        if run_l2 and pre_l2_max_score < self.block_threshold:
             l2_targets = ([norm.normalized] + [seg["decoded"] for seg in norm.decoded_segments])[:MAX_L2_TARGETS]
             if run_onnx and self.onnx is not None and self.onnx.is_available:
                 best_onnx_prob = 0.0
@@ -465,7 +472,8 @@ class SecurityEngine:
                     max_score = max(max_score, best_onnx_prob)
 
             best_retrieval: SemanticRetrievalResult | None = None
-            if max_score < self.block_threshold and self.embed_matcher is not None:
+            # Run corpus retriever even if ONNX fired so dual-neural corroboration (L2_ONNX + L2_EMBED) works
+            if pre_l2_max_score < self.block_threshold and self.embed_matcher is not None:
                 for tgt in l2_targets:
                     try:
                         if hasattr(self.embed_matcher, "retrieve"):
@@ -535,7 +543,7 @@ class SecurityEngine:
             onnx_err = (
                 self.onnx.load_error
                 if (self.onnx is not None and self.onnx.load_error)
-                else "ONNX weights or onnxruntime not installed (run `veriguard download-models`)"
+                else "ONNX weights or onnxruntime not installed (run `veriguard download-onnx`)"
             )
             degraded_layers.append(
                 {
@@ -809,13 +817,35 @@ class SecurityEngine:
         text: str,
         *,
         tool_name: str = "",
-        mode: str = "sanitize",  # "block" | "quarantine" | "sanitize"
+        mode: str = "sanitize",  # "block" | "quarantine" | "sanitize" | "non_mutating_warn" | "off"
         redact_dlp: bool = True,
     ) -> SecurityVerdict:
         """Scan upstream MCP tool responses for Indirect Prompt Injection and leaked Secrets/PII."""
         t0 = time.perf_counter()
         sanitized, dlp_redactions = redact_sensitive(text) if redact_dlp else (text, [])
+        if mode == "off":
+            return SecurityVerdict(
+                action=SecurityAction.SANITIZE if dlp_redactions else SecurityAction.ALLOW,
+                blocked=False,
+                risk_score=0.0,
+                layer_triggered="DLP" if dlp_redactions else "PASS",
+                reason=(
+                    f"出站结果已自动脱敏敏感凭证/PII：{', '.join(dlp_redactions)}"
+                    if dlp_redactions
+                    else "出站注入扫描已按工具策略跳过"
+                ),
+                sanitized_text=sanitized,
+                dlp_redactions=dlp_redactions,
+                policy_refs=["PIPL-02"] if dlp_redactions else [],
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
         norm = normalize_and_deobfuscate(sanitized)
+        if redact_dlp:
+            post_norm_sanitized, post_norm_dlp = redact_sensitive(norm.normalized)
+            if post_norm_dlp:
+                dlp_redactions = list(dict.fromkeys([*dlp_redactions, *post_norm_dlp]))
+                sanitized = post_norm_sanitized
+                norm = normalize_and_deobfuscate(sanitized)
 
         findings: list[ThreatFinding] = []
         if "unicode_tag_smuggling" in norm.obfuscation_flags:
@@ -901,15 +931,20 @@ class SecurityEngine:
         if dlp_redactions and "PIPL-02" not in policy_refs:
             policy_refs.append("PIPL-02")
 
-        # Always sanitize the L0-normalized text when injection is detected so ZWSP-obfuscated tags cannot evade stripping
+        # Always sanitize the L0-normalized text when mutating injection output; preserve exact text in non_mutating_warn
         output_text = (
-            norm.normalized
-            if (has_injection or "unicode_tag_smuggling" in norm.obfuscation_flags)
-            else sanitized
+            sanitized
+            if mode == "non_mutating_warn"
+            else (
+                norm.normalized
+                if (has_injection or "unicode_tag_smuggling" in norm.obfuscation_flags)
+                else sanitized
+            )
         )
         blocked = False
         action = SecurityAction.ALLOW
         reason = "出站结果检查放行"
+        verdict_meta: dict[str, Any] = {}
 
         if has_injection:
             if mode == "block":
@@ -920,6 +955,10 @@ class SecurityEngine:
                     f"（{', '.join(categories)}），已被防火墙拦截以防劫持模型上下文。"
                 )
                 reason = f"出站检测到间接提示词注入并阻断（{', '.join(categories)}）"
+            elif mode == "non_mutating_warn":
+                action = SecurityAction.SANITIZE if dlp_redactions else SecurityAction.ALLOW
+                verdict_meta["non_mutating_warning"] = True
+                reason = f"出站检测到疑似间接注入信号（非破坏告警模式，原文未修改：{', '.join(categories)}）"
             elif mode == "quarantine":
                 action = SecurityAction.SANITIZE
                 cleaned, _ = sanitize_egress_injections(output_text)
@@ -953,6 +992,7 @@ class SecurityEngine:
             findings=findings,
             policy_refs=policy_refs,
             latency_ms=elapsed_ms,
+            metadata=verdict_meta,
         )
 
     def inspect_tool_metadata(
