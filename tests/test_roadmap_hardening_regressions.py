@@ -124,19 +124,21 @@ def test_sandbox_two_token_python_flag_and_node_worker_threads_containment(tmp_p
     )
     assert res_py.blocked_pre_exec or res_py.runtime_violation_detected or res_py.exit_code != 0
 
-    # 2. Symlink creation inside Python T2 sandbox must be blocked by PEP 578 hook
+    # 2. Symlink creation targeting host credentials inside Python sandbox must be blocked by PEP 578 hook
+    real_ssh_target = str(Path.home().resolve() / ".ssh" / "id_rsa")
     sym_script = tmp_path / "try_symlink.py"
     sym_script.write_text(
-        "import os\nos.symlink('target.txt', 'link.txt')\n",
+        f"import os\nos.symlink({real_ssh_target!r}, 'link.txt')\n",
         encoding="utf-8",
     )
     res_sym = run_sandboxed_command(
         [sys.executable, str(sym_script)],
         cwd=tmp_path,
         no_network=True,
+        protect_host_home=True,
         skip_static_check=True,
     )
-    assert res_sym.runtime_violation_detected or res_sym.exit_code != 0
+    assert res_sym.runtime_violation_detected and res_sym.exit_code != 0
 
     # 3. Node worker_threads with `{eval: true, env: {}, execArgv: []}` must NOT escape `--require` preload
     if shutil.which("node"):

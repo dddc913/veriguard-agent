@@ -32,6 +32,7 @@ Assurance Tiers (`SandboxAssuranceTier`):
 from __future__ import annotations
 
 import ctypes
+import functools
 import os
 import shutil
 import signal
@@ -713,23 +714,56 @@ def _collect_dropped_home_artifacts(fake_home_root: Path, guard_dir: Path) -> li
     return artifacts
 
 
+@functools.lru_cache(maxsize=1)
+def _probe_linux_netns_backend() -> tuple[str, str]:
+    """Probe whether `bwrap --unshare-net` or `unshare -rn` actually succeeds under host AppArmor/seccomp."""
+    true_bin = shutil.which("true") or "/bin/true"
+    bwrap = shutil.which("bwrap")
+    if bwrap:
+        try:
+            probe_bw = subprocess.run(
+                [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--die-with-parent", "--", true_bin],
+                capture_output=True,
+                timeout=2,
+            )
+            if probe_bw.returncode == 0:
+                return ("bwrap", bwrap)
+        except Exception:
+            pass
+    unshare = shutil.which("unshare")
+    if unshare:
+        try:
+            probe_un = subprocess.run([unshare, "-rn", true_bin], capture_output=True, timeout=2)
+            if probe_un.returncode == 0:
+                return ("unshare", unshare)
+        except Exception:
+            pass
+    return ("", "")
+
+
 def _wrap_with_os_kernel_sandbox(
     argv: list[str],
     *,
     no_network: bool,
+    allow_loopback: bool,
     work_dir: Path,
     sandbox_root: Path,
 ) -> tuple[list[str], list[str], str]:
-    """Wrap command with Linux `bwrap`/`unshare` or macOS `sandbox-exec` kernel primitives if installed."""
+    """Wrap command with Linux `bwrap`/`unshare` or macOS `sandbox-exec` kernel primitives if permitted.
+
+    Note: When `allow_loopback=True`, an isolated Linux `CLONE_NEWNET` namespace cannot reach host
+    `127.0.0.1:<port>` services (and starts with `lo` down), so loopback-selective blocking is
+    delegated to the in-process runtime hooks instead.
+    """
     isolations: list[str] = []
-    if not no_network:
+    if not no_network or allow_loopback:
         return argv, isolations, ""
 
     if sys.platform.startswith("linux"):
-        bwrap = shutil.which("bwrap")
-        if bwrap:
+        kind, bin_path = _probe_linux_netns_backend()
+        if kind == "bwrap":
             wrapped = [
-                bwrap,
+                bin_path,
                 "--ro-bind",
                 "/",
                 "/",
@@ -750,12 +784,9 @@ def _wrap_with_os_kernel_sandbox(
             ]
             isolations.append("linux_bwrap_netns")
             return wrapped, isolations, "kernel_netns"
-        unshare = shutil.which("unshare")
-        if unshare:
-            probe = subprocess.run([unshare, "-rn", "true"], capture_output=True, timeout=2)
-            if probe.returncode == 0:
-                isolations.append("linux_unshare_netns")
-                return [unshare, "-rn", "--", *argv], isolations, "kernel_netns"
+        if kind == "unshare":
+            isolations.append("linux_unshare_netns")
+            return [bin_path, "-rn", "--", *argv], isolations, "kernel_netns"
 
     elif sys.platform == "darwin":
         sb_exec = "/usr/bin/sandbox-exec"
@@ -991,7 +1022,11 @@ def run_sandboxed_command(
             limitations.append("cwd_shared_writable (pass --copy-cwd to isolate workspace writes)")
 
         exec_argv, os_layers, kernel_mode = _wrap_with_os_kernel_sandbox(
-            argv, no_network=no_network, work_dir=work_dir, sandbox_root=sandbox_root
+            argv,
+            no_network=no_network,
+            allow_loopback=allow_loopback,
+            work_dir=work_dir,
+            sandbox_root=sandbox_root,
         )
         has_kernel_net = bool(kernel_mode)
 

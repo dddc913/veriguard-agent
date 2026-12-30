@@ -120,6 +120,7 @@ def test_python_pep578_blocks_grandchild_escape_sqlite_chrome_db_and_hook_strip_
         [sys.executable, "-c", f"import sqlite3; sqlite3.connect({real_chrome_db!r})"],
         no_network=True,
         protect_host_home=True,
+        skip_static_check=True,
     )
     assert res_sql.exit_code != 0
     assert res_sql.runtime_violation_detected is True

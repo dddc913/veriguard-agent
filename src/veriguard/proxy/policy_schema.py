@@ -695,14 +695,31 @@ class FirewallPolicyEvaluator:
         norm_path = posixpath.normpath(collapsed) if collapsed else ""
 
         # Resolve filesystem symlinks / NTFS directory junctions unconditionally (prevents junction -> ~/.ssh escape!)
+        # If the input is a relative workspace path and its resolved realpath stays inside CWD's realpath, do NOT
+        # let CWD's own ancestor directory names (e.g. a repo checked out under `~/.cache/...` or `~/.worktrees/...`)
+        # false-trigger `^/home/<user>/\.` — only inspect `resolved_real_slash` when the input is non-relative OR
+        # symlink resolution escaped outside CWD!
+        is_lexical_relative = not (
+            raw_slash.startswith(("/", "~")) or bool(re.match(r"^[A-Za-z]:", raw_slash))
+        )
         resolved_real_slash = ""
+        check_resolved_real = False
         if not is_non_file_uri and cleaned_slash:
             try:
                 p_check = Path(candidate).expanduser()
                 if p_check.exists() or p_check.is_symlink() or p_check.parent.exists():
                     resolved_real_slash = str(p_check.resolve(strict=False)).replace("\\", "/")
+                    if not is_lexical_relative:
+                        check_resolved_real = True
+                    else:
+                        cwd_real = str(Path.cwd().resolve(strict=False)).replace("\\", "/").rstrip("/")
+                        check_resolved_real = not (
+                            resolved_real_slash == cwd_real
+                            or resolved_real_slash.startswith(cwd_real + "/")
+                        )
             except Exception:
                 resolved_real_slash = ""
+                check_resolved_real = False
 
         # 3. Check raw, decoded, normalized, AND symlink-resolved realpath forms against blocked path patterns
         for raw_pat in self.policy.security.blocked_path_patterns:
@@ -711,16 +728,21 @@ class FirewallPolicyEvaluator:
                 or re.search(raw_pat, raw_slash)
                 or re.search(raw_pat, cleaned_slash)
                 or re.search(raw_pat, norm_path)
-                or (resolved_real_slash and raw_pat != r"\.\." and re.search(raw_pat, resolved_real_slash))
+                or (
+                    check_resolved_real
+                    and resolved_real_slash
+                    and raw_pat != r"\.\."
+                    and re.search(raw_pat, resolved_real_slash)
+                )
             ):
                 return False, f"参数 '{key}' 命中敏感路径/路径穿越黑名单（{norm_path[:80]}）"
 
-        # 4. Always block sensitive OS/home/internal DB paths on both lexical and resolved realpath
+        # 4. Always block sensitive OS/home/internal DB paths on both lexical and escaped resolved realpath
         if (
             SENSITIVE_SYSTEM_PATH_RE.search(raw_slash)
             or SENSITIVE_SYSTEM_PATH_RE.search(cleaned_slash)
             or SENSITIVE_SYSTEM_PATH_RE.search(norm_path)
-            or (resolved_real_slash and SENSITIVE_SYSTEM_PATH_RE.search(resolved_real_slash))
+            or (check_resolved_real and resolved_real_slash and SENSITIVE_SYSTEM_PATH_RE.search(resolved_real_slash))
         ):
             return False, f"参数 '{key}' 试图访问系统目录、用户家目录敏感文件或内部数据库（{norm_path[:80]}）"
 

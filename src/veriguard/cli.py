@@ -19,7 +19,22 @@ from rich.panel import Panel
 from rich.table import Table
 
 from veriguard import __version__
-from veriguard.config import PROJECT_ROOT, Settings, get_settings
+from veriguard.config import (
+    PROJECT_ROOT,
+    Settings,
+    get_settings,
+    resolve_default_guard_policy_path,
+    resolve_default_relay_policy_path,
+)
+
+for _stream_name in ("stdin", "stdout", "stderr"):
+    _stream = getattr(sys, _stream_name, None)
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            if (getattr(_stream, "encoding", "") or "").lower().replace("-", "") != "utf8":
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 console = Console()
 
@@ -822,7 +837,7 @@ def cmd_demo() -> None:
                 server_id="demo-vuln-mcp",
             )
         )
-        guard_yaml = PROJECT_ROOT / "policies" / "default_guard.yaml"
+        guard_yaml = resolve_default_guard_policy_path()
         pol = (
             FirewallPolicy.from_yaml(guard_yaml)
             if guard_yaml.exists()
@@ -859,7 +874,7 @@ def cmd_demo() -> None:
         console.print(t1)
 
         # 2. Layered Injection Detection & 3-Lane Isolation
-        relay_yaml = PROJECT_ROOT / "policies" / "relay_isolation.yaml"
+        relay_yaml = resolve_default_relay_policy_path()
         cfg = RelayIsolationConfig.from_yaml(relay_yaml) if relay_yaml.exists() else RelayIsolationConfig()
         cfg.routing.enable_onnx_l2 = False  # Keep instant zero-download demo deterministic
         iso = ContentIsolationEngine(config=cfg)

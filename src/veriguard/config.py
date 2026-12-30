@@ -99,6 +99,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=_TRUSTED_ENV_FILE,
         env_file_encoding="utf-8",
+        case_sensitive=False,
         extra="ignore",
     )
 
@@ -124,7 +125,12 @@ class Settings(BaseSettings):
     # Admin Control Plane Security
     admin_token: str = Field(
         default="",
-        validation_alias=AliasChoices("VERIGUARD_ADMIN_TOKEN", "ADMIN_TOKEN", "admin_token"),
+        validation_alias=AliasChoices(
+            "VERIGUARD_ADMIN_TOKEN",
+            "veriguard_admin_token",
+            "ADMIN_TOKEN",
+            "admin_token",
+        ),
     )
     allow_remote_upstream_mutation: bool = False  # Block SSRF via PUT /api/v1/relay/config by default
     allow_api_sandbox_exec: bool = False  # Disabled on network gateways by default; opt-in via ALLOW_API_SANDBOX_EXEC=true
@@ -133,7 +139,12 @@ class Settings(BaseSettings):
     # Security & Multi-Tier Jailbreak / Injection Guardrails
     enable_l2_guard: bool = Field(
         default=False,
-        validation_alias=AliasChoices("ENABLE_L3_GUARD", "ENABLE_L2_GUARD", "enable_l2_guard"),
+        validation_alias=AliasChoices(
+            "ENABLE_L3_GUARD",
+            "enable_l3_guard",
+            "ENABLE_L2_GUARD",
+            "enable_l2_guard",
+        ),
     )  # L3 semantic LLM judge (supports both ENABLE_L3_GUARD and legacy ENABLE_L2_GUARD)
     enable_onnx_guard: bool = False  # L2 local ONNX DeBERTa neural classifier (zero API cost)
     onnx_guard_model: str = "ProtectAI/deberta-v3-base-prompt-injection-v2"

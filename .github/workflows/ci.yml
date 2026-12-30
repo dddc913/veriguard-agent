@@ -113,7 +113,7 @@ jobs:
           "
           /tmp/lean_venv/bin/python -c "import veriguard, veriguard.api.main, veriguard.gateway.relay_proxy, veriguard.proxy.mcp_proxy; print('LEAN_WHEEL_OK:', veriguard.__file__)"
           /tmp/lean_venv/bin/veriguard --help
-          /tmp/lean_venv/bin/pytest -q tests/test_security_normalizer_and_rules.py tests/test_relay_gateway_e2e.py tests/test_mcp_proxy_e2e.py tests/test_roadmap_hardening_regressions.py
+          /tmp/lean_venv/bin/pytest -q -o pythonpath=. tests/test_security_normalizer_and_rules.py tests/test_relay_gateway_e2e.py tests/test_mcp_proxy_e2e.py tests/test_roadmap_hardening_regressions.py
 
       - name: Docker image build & live /health smoke test
         run: |

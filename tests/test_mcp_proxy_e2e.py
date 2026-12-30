@@ -21,7 +21,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.shared.memory import create_client_server_memory_streams
 
 from tests.conftest import free_port, run_local_asgi_server
-from veriguard.config import PROJECT_ROOT
+from veriguard.config import resolve_default_guard_policy_path
 from veriguard.observability.audit_store import PersistentAuditStore
 from veriguard.proxy.hitl import HITLApprovalBroker
 from veriguard.proxy.mcp_proxy import (
@@ -37,7 +37,7 @@ from veriguard.security.engine import SecurityEngine
 
 @pytest.mark.asyncio
 async def test_stdio_mcp_proxy_filters_poisoned_tools_and_enforces_guards(tmp_path: Path) -> None:
-    policy = FirewallPolicy.from_yaml(PROJECT_ROOT / "policies" / "default_guard.yaml")
+    policy = FirewallPolicy.from_yaml(resolve_default_guard_policy_path())
     db = tmp_path / "proxy_e2e.db"
     cmd = [
         sys.executable,
@@ -152,7 +152,7 @@ async def test_three_process_stdio_proxy_guards_tools_and_resources(tmp_path: Pa
             "-m",
             "veriguard.proxy.mcp_proxy",
             "--policy",
-            str(PROJECT_ROOT / "policies" / "default_guard.yaml"),
+            str(resolve_default_guard_policy_path()),
             "--role",
             "developer",
             "--db",
@@ -208,7 +208,7 @@ async def test_streamable_http_mcp_proxy_e2e(tmp_path: Path) -> None:
             "--port",
             str(port),
             "--policy",
-            str(PROJECT_ROOT / "policies" / "default_guard.yaml"),
+            str(resolve_default_guard_policy_path()),
             "--role",
             "developer",
             "--db",
@@ -279,7 +279,7 @@ async def test_remote_streamable_http_mcp_scanner_e2e(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_mcp_firewall_uri_jail_structured_content_dlp_and_cold_start_audit(tmp_path: Path) -> None:
-    policy = FirewallPolicy.from_yaml(PROJECT_ROOT / "policies" / "default_guard.yaml")
+    policy = FirewallPolicy.from_yaml(resolve_default_guard_policy_path())
     store = PersistentAuditStore(tmp_path / "mcp_cold.db")
     fw = VeriGuardMCPFirewall(
         policy=policy,
